@@ -24,6 +24,14 @@ const grouped = KIND_ORDER
   .map((kind) => ({ kind, label: KIND_LABEL[kind], lanes: lanes.filter((l) => l.kind === kind) }))
   .filter((g) => g.lanes.length);
 
+// Retained runs are newest first. Carry-over and legacy records are not actual QA.
+const historicalQA = new Map();
+for (const run of runs) {
+  const key = productOf(run);
+  if (!key || historicalQA.has(key)) continue;
+  if (run.qaOutcome === 'passed' || run.qaOutcome === 'failed') historicalQA.set(key, run.qaOutcome);
+}
+
 const recent = runs.slice(0, 40);
 
 const { passed: passing, failed: failing, unknown, stale } = productEvidenceCounts(lanes, generated);
@@ -98,7 +106,7 @@ const retained = runs.length;
                   <p class="unproven-note">This lane has never passed. Treat its red as a question about the lane, not a finding about the image.</p>
                 )}
                 {product ? (
-                  <p class="meta">Poll execution: <span class={`badge ${lane.latest ? state(lane.latest.phase) : 'unknown'}`}>{lane.latest?.phase || 'no record'}</span> · Last actual QA in retained runs: {runs.find((run) => productOf(run) === lane.laneKey && ['passed', 'failed'].includes(run.qaOutcome))?.qaOutcome || 'not verified in this snapshot'} (historical, not current status)</p>
+                  <p class="meta">Poll execution: <span class={`badge ${lane.latest ? state(lane.latest.phase) : 'unknown'}`}>{lane.latest?.phase || 'no record'}</span> · Last actual QA in retained runs: {historicalQA.get(lane.laneKey) || 'not verified in this snapshot'} (historical, not current status)</p>
                 ) : <p class="meta">Workflow phase: {lane.latest?.phase || 'no record'} · not product QA</p>}
                 {lane.latest?.result && <p class="result">Reported result: {lane.latest.result}{!lane.latest.qaOutcome ? ' (legacy, unverified)' : ''}</p>}
                 {shortDigest(lane.latest?.digest) && (
