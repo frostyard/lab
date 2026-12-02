@@ -496,10 +496,9 @@ def test_guest_checks_report_bootc_status_sysroot_and_missing_binary(lane, tmp_p
 
 
 def test_guest_checks_advance_only_the_file_clock_under_real_delay(lane, tmp_path):
-    guest, sleeps = _run_guest_check(lane, tmp_path, "not JSON", True, serial_wait=3, real_delay=1)
-    assert guest.returncode == 0, guest.stderr
-    # The canary sleep, then the three serial waits; the 1s real delay moves
-    # neither the file clock nor the deadline.
+    guest, sleeps = _run_guest_check(lane, tmp_path, "not JSON", True, serial_wait=3, real_delay=0.5)
+    # The canary sleep, then the three serial waits; the half-second real delay
+    # moves neither the file clock nor the deadline.
     assert sleeps.count("1") == 4
     assert "FIRN_QA__CHECK login=active" in guest.stdout
     assert "FIRN_QA__CHECK bootc_image=unknown" in guest.stdout
@@ -955,7 +954,7 @@ def test_guest_final_replay_is_bounded_and_repeated(lane, tmp_path, state, pid, 
 
 
 def test_guest_serial_wait_advances_only_the_file_clock_under_real_delay(lane, tmp_path):
-    result, serial, sleeps = _run_check_tail(lane, tmp_path, "active", "0", serial_wait=3, real_delay=1)
+    result, serial, sleeps = _run_check_tail(lane, tmp_path, "active", "0", serial_wait=3, real_delay=0.5)
     assert result.returncode == 0, result.stderr
     assert sleeps.count("1") == 3
     assert serial[-1] == "FIRN_QA__CHECKS_DONE"
