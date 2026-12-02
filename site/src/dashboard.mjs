@@ -70,15 +70,20 @@ export function displayLanes({ lanes = [], runs = [] }) {
     !lanes.some((lane) => lane.laneKey === legacy.laneKey))]);
 }
 
+const EVIDENCE_STALE_MS = 6 * 60 * 60 * 1000;
+
 function evidenceAge(lane, generated) {
   const at = Date.parse(lane.latest?.finished || lane.latest?.started);
   const now = Date.parse(generated);
   return Number.isFinite(at) && Number.isFinite(now) && at <= now ? now - at : null;
 }
 
+function staleEvidenceAt(age) {
+  return age !== null && age > EVIDENCE_STALE_MS;
+}
+
 export function staleEvidence(lane, generated) {
-  const age = evidenceAge(lane, generated);
-  return age !== null && age > 6 * 60 * 60 * 1000;
+  return staleEvidenceAt(evidenceAge(lane, generated));
 }
 
 // The page shows a snapshot by the viewer's clock, not only the collector's:
@@ -112,12 +117,12 @@ export function snapshotAgeText(generated, nowMs = Date.now()) {
 
 // A non-product lane that has never succeeded is unproven rather than a
 // product finding. Product failures with actual QA evidence retain their red.
-export function laneState(lane, generated) {
+function laneStateAt(lane, age) {
   if (isProductLane(lane)) {
     if (!lane.latest) return 'unknown';
-    if (evidenceAge(lane, generated) === null) return 'unknown';
+    if (age === null) return 'unknown';
     if (lane.latest.qaOutcome === 'failed') return 'danger';
-    if (staleEvidence(lane, generated)) return 'stale';
+    if (staleEvidenceAt(age)) return 'stale';
     // An unchanged-digest poll carries the last pass for that digest.
     if (qaPassed(lane.latest.qaOutcome)) return 'ok';
     return 'unknown';
@@ -126,13 +131,20 @@ export function laneState(lane, generated) {
   return state(lane.latest.phase);
 }
 
+export function laneState(lane, generated) {
+  const age = isProductLane(lane) ? evidenceAge(lane, generated) : null;
+  return laneStateAt(lane, age);
+}
+
 export function laneLabel(lane, generated) {
-  const status = laneState(lane, generated);
-  if (isProductLane(lane)) {
+  const product = isProductLane(lane);
+  const age = product ? evidenceAge(lane, generated) : null;
+  const status = laneStateAt(lane, age);
+  if (product) {
     if (status === 'ok') {
       return lane.latest.qaOutcome === 'carried' ? 'QA passed (digest unchanged)' : 'QA passed';
     }
-    if (status === 'danger') return staleEvidence(lane, generated) ? 'QA failed (stale evidence)' : 'QA failed';
+    if (status === 'danger') return staleEvidenceAt(age) ? 'QA failed (stale evidence)' : 'QA failed';
     if (!lane.latest) return 'no poll record';
     // The stale state keeps old passes from looking green, but age must not
     // erase whether this poll ever provided verifiable QA evidence.
@@ -151,11 +163,12 @@ export function productEvidenceCounts(lanes, generated) {
   const counts = { passed: 0, failed: 0, unknown: 0, stale: 0 };
   for (const lane of lanes) {
     if (!isProductLane(lane)) continue;
-    const status = laneState(lane, generated);
+    const age = evidenceAge(lane, generated);
+    const status = laneStateAt(lane, age);
     if (status === 'ok') counts.passed++;
     if (status === 'danger') counts.failed++;
     if (status === 'unknown' || (status === 'stale' && !qaPassed(lane.latest.qaOutcome))) counts.unknown++;
-    if (staleEvidence(lane, generated)) counts.stale++;
+    if (staleEvidenceAt(age)) counts.stale++;
   }
   return counts;
 }
