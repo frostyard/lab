@@ -414,6 +414,54 @@ def _judge_case(lane, tmp_path, change, expected):
     assert (tmp_path / "result-summary.txt").read_text() == expected + " firn=firn_0.6.0"
 
 
+def _fake_clock(tmp_path):
+    clock = tmp_path / "clock"
+    clock.write_text("0\n")
+    return clock
+
+
+def _file_backed_seconds(fragment):
+    # Only the standalone clock variable: SERIAL_WAIT_SECONDS and the like keep
+    # their names.
+    return re.sub(r"\bSECONDS\b", '$(<"$CLOCK")', fragment)
+
+
+def _run_guest_check(lane, tmp_path, status, bootc_present, serial_wait=30, real_delay=0):
+    source = lane["script"]["source"]
+    creation = source[source.index("CHECK_SH=$(cat <<SCRIPT"):source.index("\nC_B64=", source.index("CHECK_SH=$(cat <<SCRIPT"))]
+    clock = _fake_clock(tmp_path)
+    sleeps = tmp_path / "sleeps"
+    sleeps.write_text("")
+    script = """set -euo pipefail
+M_CHECK=FIRN_QA__CHECK; M_DONE=FIRN_QA__CHECKS_DONE
+IMAGE=floe
+systemctl() { if [[ "$1" == show ]]; then printf 0; else printf active; fi; }
+timeout() { if [[ "$1" == -k ]]; then shift 3; else shift; fi; "$@"; }
+sleep() { printf "%s\n" "$1" >> "$SLEEPS"; command sleep "$REAL_DELAY"; printf "%s\n" "$(( $(<"$CLOCK") + $1 ))" > "$CLOCK"; }
+sync() { return 0; }
+findmnt() { if [[ "${@: -1}" == /sysroot ]]; then printf btrfs; else printf overlay; fi; }
+lsblk() { return 0; }
+journalctl() { printf 'kernel: ok\n'; }
+dmesg() { return 0; }
+id() { echo 1000; }
+bootc() { if [[ "$1" == --version ]]; then printf 'bootc 1.0'; else printf '%s' "$STATUS"; fi; }
+""" + ("" if bootc_present else 'command() { if [[ "$2" == bootc ]]; then return 1; fi; builtin command "$@"; }\n') + creation + "\n" + 'printf "%s" "$CHECK_SH"'
+    generated = subprocess.run(["bash", "-c", script], env={**os.environ, "STATUS": status},
+                               capture_output=True, text=True, check=True).stdout
+    # Keep the real guest paths out of the test run.
+    generated = _file_backed_seconds(_sandboxed(generated, tmp_path))
+    if serial_wait != 30:
+        assert "SERIAL_WAIT_SECONDS=30" in generated
+        generated = generated.replace("SERIAL_WAIT_SECONDS=30", f"SERIAL_WAIT_SECONDS={serial_wait}")
+    guest = subprocess.run(
+        ["bash", "-c", script.split(creation)[0] + generated],
+        env={**os.environ, "STATUS": status, "CLOCK": str(clock), "SLEEPS": str(sleeps),
+             "REAL_DELAY": str(real_delay)},
+        capture_output=True, text=True, check=True, timeout=30,
+    )
+    return guest, sleeps.read_text().split()
+
+
 @pytest.mark.parametrize("status,expected_image,expected_digest", [
     (json.dumps({"apiVersion": "org.containers.bootc/v1", "kind": "BootcHost",
                  "spec": {"image": {"image": "ghcr.io/frostyard/other:latest", "transport": "registry"}},
@@ -432,28 +480,7 @@ def _judge_case(lane, tmp_path, change, expected):
 ])
 @pytest.mark.parametrize("bootc_present", [True, False])
 def test_guest_checks_report_bootc_status_sysroot_and_missing_binary(lane, tmp_path, status, expected_image, expected_digest, bootc_present):
-    source = lane["script"]["source"]
-    creation = source[source.index("CHECK_SH=$(cat <<SCRIPT"):source.index("\nC_B64=", source.index("CHECK_SH=$(cat <<SCRIPT"))]
-    script = """set -euo pipefail
-M_CHECK=FIRN_QA__CHECK; M_DONE=FIRN_QA__CHECKS_DONE
-IMAGE=floe
-systemctl() { if [[ "$1" == show ]]; then printf 0; else printf active; fi; }
-timeout() { if [[ "$1" == -k ]]; then shift 3; else shift; fi; "$@"; }
-sleep() { SECONDS=$((SECONDS + $1)); }
-sync() { return 0; }
-findmnt() { if [[ "${@: -1}" == /sysroot ]]; then printf btrfs; else printf overlay; fi; }
-lsblk() { return 0; }
-journalctl() { printf 'kernel: ok\n'; }
-dmesg() { return 0; }
-id() { echo 1000; }
-bootc() { if [[ "$1" == --version ]]; then printf 'bootc 1.0'; else printf '%s' "$STATUS"; fi; }
-""" + ("" if bootc_present else 'command() { if [[ "$2" == bootc ]]; then return 1; fi; builtin command "$@"; }\n') + creation + "\n" + 'printf "%s" "$CHECK_SH"'
-    generated = subprocess.run(["bash", "-c", script], env={**os.environ, "STATUS": status},
-                               capture_output=True, text=True, check=True).stdout
-    # Keep the real guest paths out of the test run.
-    generated = _sandboxed(generated, tmp_path)
-    guest = subprocess.run(["bash", "-c", script.split(creation)[0] + generated],
-                           env={**os.environ, "STATUS": status}, capture_output=True, text=True, check=True)
+    guest, _ = _run_guest_check(lane, tmp_path, status, bootc_present)
     assert f"FIRN_QA__CHECK login=active" in guest.stdout
     assert "FIRN_QA__CHECK login_unit=display-manager.service" in guest.stdout
     assert f"FIRN_QA__CHECK bootc_image={expected_image}" in guest.stdout
@@ -466,6 +493,16 @@ bootc() { if [[ "$1" == --version ]]; then printf 'bootc 1.0'; else printf '%s' 
     assert "FIRN_QA__CHECK fsverity_errors=0" in guest.stdout
     assert "FIRN_QA__CHECK kernel_btrfs_verity_canary=skipped" in guest.stdout
     assert re.search(r"^FIRN_QA__CHECK kernel=\S+$", guest.stdout, re.MULTILINE)
+
+
+def test_guest_checks_advance_only_the_file_clock_under_real_delay(lane, tmp_path):
+    guest, sleeps = _run_guest_check(lane, tmp_path, "not JSON", True, serial_wait=3, real_delay=1)
+    assert guest.returncode == 0, guest.stderr
+    # The canary sleep, then the three serial waits; the 1s real delay moves
+    # neither the file clock nor the deadline.
+    assert sleeps.count("1") == 4
+    assert "FIRN_QA__CHECK login=active" in guest.stdout
+    assert "FIRN_QA__CHECK bootc_image=unknown" in guest.stdout
 
 
 def test_guest_check_login_poll_has_safe_unit_budget(lane):
@@ -501,16 +538,17 @@ def test_guest_check_login_poll_has_safe_unit_budget(lane):
     assert int(params["installed-boot-timeout-seconds"]["value"]) >= int(budget.group(1))
 
 
-@pytest.mark.parametrize("display,getty,serial,bound,expected,login_unit,iterations", [
-    ("inactive,inactive,active", "inactive", "inactive", 300, "active", "display-manager.service", 3),
-    ("active", "inactive", "active", 300, "active", "display-manager.service", 1),
-    ("inactive", "active", "active", 300, "active", "getty@tty1.service", 1),
-    ("inactive", "inactive", "active", 300, "active", "serial-getty@ttyS0.service", 1),
-    ("inactive", "inactive,inactive,inactive", "inactive", 4, "inactive", "none", 3),
-    ("inactive", "empty", "inactive", 0, "unknown", "none", 1),
+@pytest.mark.parametrize("display,getty,serial,bound,expected,login_unit,iterations,real_delay", [
+    ("inactive,inactive,active", "inactive", "inactive", 300, "active", "display-manager.service", 3, 0),
+    ("active", "inactive", "active", 300, "active", "display-manager.service", 1, 0),
+    ("inactive", "active", "active", 300, "active", "getty@tty1.service", 1, 0),
+    ("inactive", "inactive", "active", 300, "active", "serial-getty@ttyS0.service", 1, 0),
+    ("inactive", "inactive,inactive,inactive", "inactive", 4, "inactive", "none", 3, 0),
+    ("inactive", "empty", "inactive", 0, "unknown", "none", 1, 0),
+    ("inactive,inactive,inactive", "inactive", "inactive", 3, "inactive", "none", 3, 1),
 ])
 def test_guest_login_poll_reports_final_state_without_hanging(
-    lane, tmp_path, display, getty, serial, bound, expected, login_unit, iterations,
+    lane, tmp_path, display, getty, serial, bound, expected, login_unit, iterations, real_delay,
 ):
     source = lane["script"]["source"]
     creation = source[source.index("CHECK_SH=$(cat <<SCRIPT"):source.index("\nC_B64=", source.index("CHECK_SH=$(cat <<SCRIPT"))]
@@ -520,6 +558,8 @@ def test_guest_login_poll_reports_final_state_without_hanging(
     ).stdout
     poll = generated.split("# --- BEGIN login-poll ---\n", 1)[1].split("# --- END login-poll ---", 1)[0]
     poll = poll.replace("LOGIN_WAIT_SECONDS=300", f"LOGIN_WAIT_SECONDS={bound}")
+    poll = _file_backed_seconds(poll)
+    clock = _fake_clock(tmp_path)
     script = (
         'set -euo pipefail\nM_CHECK=FIRN_QA__CHECK\n'
         'emit() { echo "$M_CHECK $1=$2"; }\n'
@@ -541,14 +581,16 @@ def test_guest_login_poll_reports_final_state_without_hanging(
         '  printf "%s\\n" "${states[$index]}"\n'
         '  [[ "${states[$index]}" == active ]]\n'
         '}\n'
-        'sleep() { [[ "$1" == 2 ]] || return 2; SECONDS=$((SECONDS + 2)); }\n'
+        'sleep() { command sleep "$REAL_DELAY"; [[ "$1" == 2 ]] || return 2; '
+        'printf "%s\\n" "$(( $(<"$CLOCK") + 2 ))" > "$CLOCK"; }\n'
         + poll
     )
     call_log = tmp_path / "calls"
     call_log.write_text("")
     result = subprocess.run(["bash", "-c", script], env={**os.environ, "DISPLAY_STATES": display,
-                       "GETTY_STATES": getty, "SERIAL_STATES": serial, "CALLS": str(call_log)},
-                            capture_output=True, text=True, check=False, timeout=5)
+                       "GETTY_STATES": getty, "SERIAL_STATES": serial, "CALLS": str(call_log),
+                       "CLOCK": str(clock), "REAL_DELAY": str(real_delay)},
+                            capture_output=True, text=True, check=False, timeout=10)
     assert result.returncode == 0, result.stderr
     assert f"FIRN_QA__CHECK login={expected}" in result.stdout
     assert f"FIRN_QA__CHECK login_unit={login_unit}" in result.stdout
@@ -835,7 +877,8 @@ def test_guest_emit_orders_file_journal_kmsg_then_ttyS0(lane, tmp_path):
     assert (tmp_path / "both").read_text().splitlines() == ["<3>FIRN_QA__CHECK a=b", "FIRN_QA__CHECK a=b"]
 
 
-def _run_check_tail(lane, tmp_path, getty_state, getty_pid, python_rc=0, real_tools=False, serial=None):
+def _run_check_tail(lane, tmp_path, getty_state, getty_pid, python_rc=0, real_tools=False, serial=None,
+                    serial_wait=30, real_delay=0):
     # A real tty does not truncate, so the fake one is appended to.
     generated = _sandboxed(_render_check(lane), tmp_path)
     if serial:
@@ -843,6 +886,9 @@ def _run_check_tail(lane, tmp_path, getty_state, getty_pid, python_rc=0, real_to
     start = generated.index("emit booted ok")
     head = generated[:start]
     tail = generated[generated.index("SERIAL_WAIT_SECONDS=30"):]
+    tail = tail.replace("SERIAL_WAIT_SECONDS=30", f"SERIAL_WAIT_SECONDS={serial_wait}")
+    tail = _file_backed_seconds(tail)
+    clock = _fake_clock(tmp_path)
     body = (
         'emit login active\nemit login_unit display-manager.service\n'
         'emit bootc_digest sha256:abc\n'
@@ -854,7 +900,8 @@ def _run_check_tail(lane, tmp_path, getty_state, getty_pid, python_rc=0, real_to
         '    show) printf "%s\\n" "$GETTY_PID" ;;\n'
         '  esac\n'
         '}\n'
-        'sleep() { echo "$1" >> "$SLEEPS"; SECONDS=$((SECONDS + $1)); }\n'
+        'sleep() { echo "$1" >> "$SLEEPS"; command sleep "$REAL_DELAY"; '
+        'printf "%s\\n" "$(( $(<"$CLOCK") + $1 ))" > "$CLOCK"; }\n'
         'sync() { echo sync >> "$SLEEPS"; }\n'
     )
     if not real_tools:
@@ -869,7 +916,7 @@ def _run_check_tail(lane, tmp_path, getty_state, getty_pid, python_rc=0, real_to
     result = subprocess.run(
         ["bash", "-c", stubs + head + body + tail],
         env={**os.environ, "GETTY_STATE": getty_state, "GETTY_PID": getty_pid, "SLEEPS": str(sleeps),
-             "PY_RC": str(python_rc)},
+             "PY_RC": str(python_rc), "CLOCK": str(clock), "REAL_DELAY": str(real_delay)},
         capture_output=True, text=True, check=False, timeout=30,
     )
     assert result.returncode == 0, result.stderr
@@ -905,6 +952,13 @@ def test_guest_final_replay_is_bounded_and_repeated(lane, tmp_path, state, pid, 
     assert sleeps.count("sync") == 1
     if state == "inactive":
         assert waits == []
+
+
+def test_guest_serial_wait_advances_only_the_file_clock_under_real_delay(lane, tmp_path):
+    result, serial, sleeps = _run_check_tail(lane, tmp_path, "active", "0", serial_wait=3, real_delay=1)
+    assert result.returncode == 0, result.stderr
+    assert sleeps.count("1") == 3
+    assert serial[-1] == "FIRN_QA__CHECKS_DONE"
 
 
 def test_guest_replays_go_through_the_kernel_log_and_end_with_the_done_marker(lane, tmp_path):
@@ -1234,8 +1288,10 @@ def _run_unlock(lane, tmp_path, enc, pages, prompt_timeout=10, boot_timeout=60, 
     the clock is a file that only the fixture moves: a top-level `sleep`,
     and the `delay_page` read by `delay_seconds`. Real time never moves it.
     `real_delay_page` spends `real_delay_seconds` of real time, which the fake
-    clock does not see.
+    clock does not see. `delay_seconds` is an integer number of fake seconds;
+    `real_delay_seconds` may be fractional.
     """
+    assert type(delay_seconds) is int, "delay_seconds must be an integer"
     source = lane["script"]["source"]
     fail = source[source.index("fail() {"):source.index("\n}", source.index("fail() {")) + 2]
     block = _unlock_block(lane).replace("/tmp/results", str(tmp_path))
@@ -1574,6 +1630,11 @@ def test_step_one_never_reads_the_console_after_the_deadline(lane, tmp_path):
     assert "(the console log of this pass was empty)" in result.stderr
     # The log of the pass before the deadline is the tail; no new read happens.
     assert "--- console tail (installed system did not report) ---" in result.stderr
+
+
+def test_unlock_rejects_fractional_fake_delay(lane, tmp_path):
+    with pytest.raises(AssertionError, match="delay_seconds must be an integer"):
+        _run_unlock(lane, tmp_path, "none", ["boot"], delay_seconds=1.5)
 
 
 def test_pass_summary_carries_the_unlock_note_before_the_firn_version(lane, tmp_path):
