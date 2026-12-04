@@ -87,7 +87,13 @@ spec:
         git clone --depth 1 \
           --branch "{{inputs.parameters.testsuite-branch}}" \
           "{{inputs.parameters.testsuite-repo}}" /workspace/testsuite
+        # Record the commit the suite actually runs. A branch tip can move
+        # between the clone and this log, so read it back from the checkout
+        # instead of trusting the branch name. Resolve it before announcing
+        # success: a failed lookup must not leave a success-looking line.
+        testsuite_commit="$(git -C /workspace/testsuite rev-parse --verify HEAD)"
         echo "Cloned testsuite @ {{inputs.parameters.testsuite-branch}}"
+        echo "Testsuite commit: ${testsuite_commit}"
     script:
       image: quay.io/podman/stable:latest
       imagePullPolicy: IfNotPresent
