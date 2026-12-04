@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-04T17:30:17Z",
+  "generated": "2026-12-04T18:00:23Z",
   "lanes": [
     {
       "laneKey": "orphan-pod-gc",
@@ -33,9 +33,9 @@
       "label": "publish",
       "kind": "other",
       "latest": {
-        "name": "publish-results-1796405400",
+        "name": "publish-results-1796407200",
         "phase": "Running",
-        "started": "2026-12-04T17:30:00Z",
+        "started": "2026-12-04T18:00:00Z",
         "finished": null,
         "durationSeconds": null,
         "template": "publish",
@@ -50,6 +50,32 @@
         "fsverity": []
       },
       "runs": 5,
+      "everGreen": true,
+      "qaRun": null
+    },
+    {
+      "laneKey": "image-poll-snow-latest",
+      "template": "image-poller",
+      "label": "Registry digest poll",
+      "kind": "poll",
+      "latest": {
+        "name": "image-poll-snow-latest-1796407200",
+        "phase": "Succeeded",
+        "started": "2026-12-04T18:00:00Z",
+        "finished": "2026-12-04T18:00:20Z",
+        "durationSeconds": 20,
+        "template": "image-poller",
+        "laneKey": "image-poll-snow-latest",
+        "qaOutcome": "carried",
+        "kind": "poll",
+        "label": "Registry digest poll",
+        "trigger": "scheduled",
+        "result": null,
+        "digest": "sha256:b0424ecd04e2f336d37d953c8cf84d000264e501a5eb4c69309374af916578d1",
+        "checks": [],
+        "fsverity": []
+      },
+      "runs": 4,
       "everGreen": true,
       "qaRun": null
     },
@@ -234,41 +260,49 @@
       "runs": 4,
       "everGreen": true,
       "qaRun": null
-    },
-    {
-      "laneKey": "image-poll-snow-latest",
-      "template": "image-poller",
-      "label": "Registry digest poll",
-      "kind": "poll",
-      "latest": {
-        "name": "image-poll-snow-latest-1796396400",
-        "phase": "Succeeded",
-        "started": "2026-12-04T15:00:00Z",
-        "finished": "2026-12-04T15:00:30Z",
-        "durationSeconds": 30,
-        "template": "image-poller",
-        "laneKey": "image-poll-snow-latest",
-        "qaOutcome": "carried",
-        "kind": "poll",
-        "label": "Registry digest poll",
-        "trigger": "scheduled",
-        "result": null,
-        "digest": "sha256:b0424ecd04e2f336d37d953c8cf84d000264e501a5eb4c69309374af916578d1",
-        "checks": [],
-        "fsverity": []
-      },
-      "runs": 3,
-      "everGreen": true,
-      "qaRun": null
     }
   ],
   "runs": [
     {
-      "name": "publish-results-1796405400",
+      "name": "image-poll-snow-latest-1796407200",
+      "phase": "Succeeded",
+      "started": "2026-12-04T18:00:00Z",
+      "finished": "2026-12-04T18:00:20Z",
+      "durationSeconds": 20,
+      "template": "image-poller",
+      "laneKey": "image-poll-snow-latest",
+      "qaOutcome": "carried",
+      "kind": "poll",
+      "label": "Registry digest poll",
+      "trigger": "scheduled",
+      "result": null,
+      "digest": "sha256:b0424ecd04e2f336d37d953c8cf84d000264e501a5eb4c69309374af916578d1",
+      "checks": [],
+      "fsverity": []
+    },
+    {
+      "name": "publish-results-1796407200",
       "phase": "Running",
-      "started": "2026-12-04T17:30:00Z",
+      "started": "2026-12-04T18:00:00Z",
       "finished": null,
       "durationSeconds": null,
+      "template": "publish",
+      "laneKey": "publish",
+      "qaOutcome": "unknown",
+      "kind": "other",
+      "label": "publish",
+      "trigger": "scheduled",
+      "result": null,
+      "digest": null,
+      "checks": [],
+      "fsverity": []
+    },
+    {
+      "name": "publish-results-1796405400",
+      "phase": "Succeeded",
+      "started": "2026-12-04T17:30:00Z",
+      "finished": "2026-12-04T17:30:31Z",
+      "durationSeconds": 31,
       "template": "publish",
       "laneKey": "publish",
       "qaOutcome": "unknown",
@@ -379,23 +413,6 @@
       "trigger": "scheduled",
       "result": null,
       "digest": "sha256:27b2f9975ec5c09e7b8ec967ab515fc61f2eac59c624f3de6a1af7b86896fd54",
-      "checks": [],
-      "fsverity": []
-    },
-    {
-      "name": "publish-results-1796400000",
-      "phase": "Succeeded",
-      "started": "2026-12-04T16:00:00Z",
-      "finished": "2026-12-04T16:00:31Z",
-      "durationSeconds": 31,
-      "template": "publish",
-      "laneKey": "publish",
-      "qaOutcome": "unknown",
-      "kind": "other",
-      "label": "publish",
-      "trigger": "scheduled",
-      "result": null,
-      "digest": null,
       "checks": [],
       "fsverity": []
     },
