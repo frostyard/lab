@@ -80,11 +80,13 @@ spec:
         name: workspace
       # Caller values reach the shell as environment data, never as script
       # source: a repository URL or branch is not safe to splice into a script.
+      # Kubernetes EnvVar values collapse $$ to a single $, so double each
+      # dollar here with an Argo expression; the literal survives pod setup.
       env:
       - name: TESTSUITE_REPO
-        value: "{{inputs.parameters.testsuite-repo}}"
+        value: "{{=sprig.replace('$', '$$', inputs.parameters['testsuite-repo'])}}"
       - name: TESTSUITE_BRANCH
-        value: "{{inputs.parameters.testsuite-branch}}"
+        value: "{{=sprig.replace('$', '$$', inputs.parameters['testsuite-branch'])}}"
       command: [sh, -c]
       args:
       - |
@@ -93,7 +95,7 @@ spec:
         # report a result from unrelated test code.
         git clone --depth 1 \
           --branch "${TESTSUITE_BRANCH}" \
-          "${TESTSUITE_REPO}" "/workspace/testsuite"
+          -- "${TESTSUITE_REPO}" "/workspace/testsuite"
         # Record the commit the suite actually runs. A branch tip can move
         # between the clone and this log, so read it back from the checkout
         # instead of trusting the branch name. Resolve it before announcing
