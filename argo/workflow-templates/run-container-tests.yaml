@@ -78,6 +78,15 @@ spec:
       volumeMounts:
       - mountPath: /workspace
         name: workspace
+      # Caller values reach the shell as environment data, never as script
+      # source: a repository URL or branch is not safe to splice into a script.
+      # Kubernetes EnvVar values collapse $$ to a single $, so double each
+      # dollar here with an Argo expression; the literal survives pod setup.
+      env:
+      - name: TESTSUITE_REPO
+        value: "{{=sprig.replace('$', '$$', inputs.parameters['testsuite-repo'])}}"
+      - name: TESTSUITE_BRANCH
+        value: "{{=sprig.replace('$', '$$', inputs.parameters['testsuite-branch'])}}"
       command: [sh, -c]
       args:
       - |
@@ -85,14 +94,14 @@ spec:
         # A missing branch must fail hard. Silently falling back to main would
         # report a result from unrelated test code.
         git clone --depth 1 \
-          --branch "{{inputs.parameters.testsuite-branch}}" \
-          "{{inputs.parameters.testsuite-repo}}" /workspace/testsuite
+          --branch "${TESTSUITE_BRANCH}" \
+          -- "${TESTSUITE_REPO}" "/workspace/testsuite"
         # Record the commit the suite actually runs. A branch tip can move
         # between the clone and this log, so read it back from the checkout
         # instead of trusting the branch name. Resolve it before announcing
         # success: a failed lookup must not leave a success-looking line.
-        testsuite_commit="$(git -C /workspace/testsuite rev-parse --verify HEAD)"
-        echo "Cloned testsuite @ {{inputs.parameters.testsuite-branch}}"
+        testsuite_commit="$(git -C "/workspace/testsuite" rev-parse --verify HEAD)"
+        echo "Cloned testsuite @ ${TESTSUITE_BRANCH}"
         echo "Testsuite commit: ${testsuite_commit}"
     script:
       image: quay.io/podman/stable:latest

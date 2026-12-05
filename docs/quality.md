@@ -67,8 +67,11 @@ and installer workflows provide separate, non-continuous evidence.
    and phase; use `check-digest`/`run-pipeline` to determine whether QA ran or
    was skipped. Take the pinned `image-digest` passed to `run-pipeline` from
    Argo parameters or the runner's `Testing pinned digest` log (not the current
-   `latest` tag). Record the testsuite commit SHA from the clone log **if
-   present**; otherwise mark it `unknown` (a branch name is not a commit).
+   `latest` tag). Read the testsuite commit from the `Testsuite commit:`
+   line of the git-sync clone log, which follows `Cloned testsuite @ <branch>`
+   and names the exact checked-out object rather than the requested branch;
+   runs before that log line existed may lack it, so mark those `unknown`
+   (a branch name is not a commit).
    For an observed Behave failure, capture the exact failing scenario and step
    from the runner log, not just the summary. Poll workflow retention is 7 days
    for success and 30 days for failure (see poll manifests); distinguish an

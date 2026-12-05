@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-05",
+  "scope": "Argo git-sync env",
+  "correction": "Double every $ with sprig.replace in the git-sync env values so Kubernetes EnvVar expansion restores the requested testsuite branch and repository; guard a literal-dollar branch and repository offline.",
+  "evidence": "frostyard/lab#286 owner correction on head d217f1df; tests/test_run_container_tests.py fails on a plain input reference and on a removal of the doubling; expression evaluated with Argo v3.6.19 util/expr/env and expr-lang, and argo lint --offline passes.",
+  "promoted_to": ""
+}
