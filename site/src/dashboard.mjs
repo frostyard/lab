@@ -115,10 +115,19 @@ export function snapshotAgeText(generated, nowMs = Date.now()) {
   return 'less than 1 min';
 }
 
+// The product decision and the evidence age belong together: a caller that
+// already knows the lane is a product lane passes both inputs to the private
+// classifier, so the decision runs once per lane and no timestamp is parsed
+// for a non-product lane.
+function laneEvidence(lane, generated) {
+  const product = isProductLane(lane);
+  return { product, age: product ? evidenceAge(lane, generated) : null };
+}
+
 // A non-product lane that has never succeeded is unproven rather than a
 // product finding. Product failures with actual QA evidence retain their red.
-function laneStateAt(lane, age) {
-  if (isProductLane(lane)) {
+function laneStateAt(lane, product, age) {
+  if (product) {
     if (!lane.latest) return 'unknown';
     if (age === null) return 'unknown';
     if (lane.latest.qaOutcome === 'failed') return 'danger';
@@ -132,14 +141,13 @@ function laneStateAt(lane, age) {
 }
 
 export function laneState(lane, generated) {
-  const age = isProductLane(lane) ? evidenceAge(lane, generated) : null;
-  return laneStateAt(lane, age);
+  const { product, age } = laneEvidence(lane, generated);
+  return laneStateAt(lane, product, age);
 }
 
 export function laneLabel(lane, generated) {
-  const product = isProductLane(lane);
-  const age = product ? evidenceAge(lane, generated) : null;
-  const status = laneStateAt(lane, age);
+  const { product, age } = laneEvidence(lane, generated);
+  const status = laneStateAt(lane, product, age);
   if (product) {
     if (status === 'ok') {
       return lane.latest.qaOutcome === 'carried' ? 'QA passed (digest unchanged)' : 'QA passed';
@@ -164,7 +172,7 @@ export function productEvidenceCounts(lanes, generated) {
   for (const lane of lanes) {
     if (!isProductLane(lane)) continue;
     const age = evidenceAge(lane, generated);
-    const status = laneStateAt(lane, age);
+    const status = laneStateAt(lane, true, age);
     if (status === 'ok') counts.passed++;
     if (status === 'danger') counts.failed++;
     if (status === 'unknown' || (status === 'stale' && !qaPassed(lane.latest.qaOutcome))) counts.unknown++;
