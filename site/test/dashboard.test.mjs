@@ -172,6 +172,34 @@ test('non-product workflow successes and failures remain phase statuses, not QA'
   assert.equal(laneLabel({ kind: 'maintenance', latest: { phase: 'Succeeded' } }, generated), 'Succeeded');
 });
 
+// Regression guard for #282: a non-product lane carries real evidence
+// timestamps, but its state and label must never consult them, so no
+// Date.parse call may happen while classifying it.
+const maintenanceLane = () => ({
+  kind: 'maintenance',
+  latest: {
+    phase: 'Succeeded',
+    started: '2026-09-24T21:20:00Z',
+    finished: '2026-09-24T21:25:00Z',
+  },
+});
+
+test('laneState parses no dates for a non-product lane', (t) => {
+  const parse = t.mock.method(Date, 'parse');
+  assert.equal(laneState(maintenanceLane(), generated), 'ok');
+  assert.equal(parse.mock.callCount(), 0,
+    'laneState must not parse evidence or generated dates for a non-product lane');
+  assert.equal(Date.parse(generated), Date.UTC(2026, 8, 24, 23, 30, 17),
+    'the mock keeps the real Date.parse behavior');
+});
+
+test('laneLabel parses no dates for a non-product lane', (t) => {
+  const parse = t.mock.method(Date, 'parse');
+  assert.equal(laneLabel(maintenanceLane(), generated), 'Succeeded');
+  assert.equal(parse.mock.callCount(), 0,
+    'laneLabel must not parse evidence or generated dates for a non-product lane');
+});
+
 test('state maps Argo phases to dashboard states', () => {
   assert.equal(state('Succeeded'), 'ok');
   assert.equal(state('Failed'), 'danger');
