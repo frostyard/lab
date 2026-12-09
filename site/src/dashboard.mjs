@@ -53,15 +53,26 @@ export function legacyProductLanes(runs) {
   return [...byProduct.values()];
 }
 
+// One pass over the retained lanes indexes the first lane that answers for each
+// roster key: a lane's own key and the product key of its latest run both count,
+// so one lane can hold two slots and the earliest lane wins either way.
+function firstMatchIndex(lanes) {
+  const index = new Map();
+  for (const lane of lanes) {
+    for (const key of [lane.laneKey, productOf(lane.latest)]) {
+      if (PRODUCT_LANE_KEYS.includes(key) && !index.has(key)) index.set(key, lane);
+    }
+  }
+  return index;
+}
+
 // Supply roster entries even when no workflow has been retained. Old JSON may
 // have a single image-poller lane: do not reuse its mixed-product latest run.
 export function productLanes(lanes) {
   const existing = lanes.filter((lane) => lane.template !== 'image-poller' || productKey(lane.laneKey));
+  const byKey = firstMatchIndex(existing);
   return [...existing.filter((lane) => !isProductLane(lane)),
-    ...PRODUCT_LANE_KEYS.map((key) => {
-      return existing.find((lane) => lane.laneKey === key || productOf(lane.latest) === key)
-        || pollLane(key, null, 0);
-    })];
+    ...PRODUCT_LANE_KEYS.map((key) => byKey.get(key) || pollLane(key, null, 0))];
 }
 
 // Use the same snapshot composition for the page and the legacy contract test.
