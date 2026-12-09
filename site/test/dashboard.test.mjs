@@ -291,3 +291,66 @@ test('forky and latest runs of one product stay on separate lanes', () => {
   assert.equal(lanes[4].latest.name, forky.name);
   assert.equal(lanes[0].latest, null);
 });
+
+// The roster part of the output is always the trailing PRODUCT_LANE_KEYS slice.
+const slotOf = (lanes, key) => lanes[lanes.length - roster.length + roster.indexOf(key)];
+
+// A slot takes the first retained lane that matches it, either by the lane's own
+// key or by the product key of its latest run; both kinds compete in input order.
+test('productLanes fills a roster slot from the first retained match of either kind', () => {
+  const viaLatest = () => ({ laneKey: 'image-poll-snow-latest-2', latest: { name: 'image-poll-snow-latest-7' } });
+  const exact = () => ({ laneKey: 'image-poll-snow-latest', latest: { name: 'daily-poll-note' } });
+
+  const latestFirst = viaLatest();
+  const exactSecond = exact();
+  assert.equal(slotOf(productLanes([latestFirst, exactSecond]), 'image-poll-snow-latest'), latestFirst);
+  assert.equal(slotOf(productLanes([exactSecond, latestFirst]), 'image-poll-snow-latest'), exactSecond);
+});
+
+// Nothing removes a lane from the roster once a slot has taken it, so one lane
+// can answer for its own key and for the product key of its latest run.
+test('one retained lane can fill its own slot and the slot of its latest run', () => {
+  const dual = { laneKey: 'image-poll-floe-latest', latest: { name: 'image-poll-sundog-forky-3' } };
+  const lanes = productLanes([dual]);
+  assert.equal(slotOf(lanes, 'image-poll-floe-latest'), dual);
+  assert.equal(slotOf(lanes, 'image-poll-sundog-forky'), dual);
+  assert.equal(lanes.filter((lane) => lane === dual).length, 2);
+  assert.equal(slotOf(lanes, 'image-poll-snow-latest').latest, null);
+});
+
+// A prefixed key classifies a lane as a product lane but matches no slot on its
+// own; the mixed legacy image-poller filter still reads the lane's own key.
+test('a prefixed lane key classifies a lane without matching a slot exactly', () => {
+  const prefixed = { laneKey: 'image-poll-snowfield-forky-rollup', latest: { name: 'nightly-rollup' } };
+  const lanes = productLanes([prefixed]);
+  assert.deepEqual(lanes.map((lane) => lane.laneKey), roster);
+  assert.deepEqual(lanes.map((lane) => lane.runs), Array(8).fill(0));
+  assert.equal(lanes.includes(prefixed), false);
+
+  const named = { laneKey: 'image-poll-snowfield-forky-rollup', latest: { name: 'image-poll-snowfield-forky-9' } };
+  assert.equal(slotOf(productLanes([named]), 'image-poll-snowfield-forky'), named);
+
+  const mixed = { template: 'image-poller', laneKey: 'mixed-product-poll', latest: { name: 'image-poll-snow-latest-1' } };
+  const ownKey = { template: 'image-poller', laneKey: 'image-poll-floe-latest', latest: { name: 'image-poll-floe-latest-1' } };
+  const kept = productLanes([mixed, ownKey]);
+  assert.equal(slotOf(kept, 'image-poll-floe-latest'), ownKey);
+  assert.equal(slotOf(kept, 'image-poll-snow-latest').latest, null);
+  assert.equal(kept.includes(mixed), false);
+});
+
+// Legacy aggregation makes one lane per product; that lane fills the slot only
+// while it is the first retained match, and keeps its own run count.
+test('a legacy product lane fills a slot only while it is the first retained match', () => {
+  const runs = [
+    { name: 'image-poll-sundog-latest-4', phase: 'Succeeded', started: '2026-09-24T21:00:00Z', template: 'image-poller' },
+    { name: 'image-poll-sundog-latest-5', phase: 'Failed', started: '2026-09-24T20:00:00Z', template: 'image-poller' },
+  ];
+  const [legacy] = legacyProductLanes(runs);
+  assert.equal(legacy.laneKey, 'image-poll-sundog-latest');
+  assert.equal(legacy.runs, 2);
+
+  const explicit = { laneKey: 'image-poll-sundog-latest', latest: { name: 'custom-poll' } };
+  assert.equal(slotOf(productLanes([legacy, explicit]), 'image-poll-sundog-latest'), legacy);
+  assert.equal(slotOf(productLanes([explicit, legacy]), 'image-poll-sundog-latest'), explicit);
+  assert.equal(slotOf(productLanes([legacy]), 'image-poll-sundog-latest').runs, 2);
+});
