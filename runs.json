@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-13T23:00:16Z",
+  "generated": "2026-12-13T23:30:25Z",
   "lanes": [
     {
       "laneKey": "orphan-pod-gc",
@@ -33,9 +33,9 @@
       "label": "publish",
       "kind": "other",
       "latest": {
-        "name": "publish-results-1797202800",
+        "name": "publish-results-1797204600",
         "phase": "Running",
-        "started": "2026-12-13T23:00:00Z",
+        "started": "2026-12-13T23:30:00Z",
         "finished": null,
         "durationSeconds": null,
         "template": "publish",
@@ -280,11 +280,28 @@
   ],
   "runs": [
     {
-      "name": "publish-results-1797202800",
+      "name": "publish-results-1797204600",
       "phase": "Running",
-      "started": "2026-12-13T23:00:00Z",
+      "started": "2026-12-13T23:30:00Z",
       "finished": null,
       "durationSeconds": null,
+      "template": "publish",
+      "laneKey": "publish",
+      "qaOutcome": "unknown",
+      "kind": "other",
+      "label": "publish",
+      "trigger": "scheduled",
+      "result": null,
+      "digest": null,
+      "checks": [],
+      "fsverity": []
+    },
+    {
+      "name": "publish-results-1797202800",
+      "phase": "Succeeded",
+      "started": "2026-12-13T23:00:00Z",
+      "finished": "2026-12-13T23:00:30Z",
+      "durationSeconds": 30,
       "template": "publish",
       "laneKey": "publish",
       "qaOutcome": "unknown",
@@ -429,23 +446,6 @@
       "trigger": "scheduled",
       "result": null,
       "digest": "sha256:b05d1f9fde645bda1ebd00324cd2942e405a0527b196d3a9d766712b9955a2d8",
-      "checks": [],
-      "fsverity": []
-    },
-    {
-      "name": "publish-results-1797197400",
-      "phase": "Succeeded",
-      "started": "2026-12-13T21:30:00Z",
-      "finished": "2026-12-13T21:30:32Z",
-      "durationSeconds": 32,
-      "template": "publish",
-      "laneKey": "publish",
-      "qaOutcome": "unknown",
-      "kind": "other",
-      "label": "publish",
-      "trigger": "scheduled",
-      "result": null,
-      "digest": null,
       "checks": [],
       "fsverity": []
     },
