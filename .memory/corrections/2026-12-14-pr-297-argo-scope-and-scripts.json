@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-14",
+  "scope": "AGENTS.md Releases and dependencies",
+  "correction": "Head 2c69b656 claimed a merge outside the two paths the Argo CD Applications watch changes nothing in the cluster, which ignored the publish-results CronWorkflow: each run shallow-clones main and runs scripts/publish-runs.sh, which collects the data with scripts/collect_runs.py. The same head treated the default-branch snosi checkout as the lifecycle lane's fallback, while the lifecycle preflight reads its keys at the run's pinned snosi_commit and only the separate installer lane shallow-clones the default branch, for the MOK certificate. The claim is now limited to Argo CD reconciliation, both paths are stated, and the poller condition, the keys sources and the installer ISO are stated with their deciding files.",
+  "evidence": "frostyard/lab#297, cross-review of head 2c69b656: argocd/application.yaml watches argo/workflow-templates and argocd/infra-application.yaml watches manifests, while manifests/publish-results.yaml clones lab main and execs scripts/publish-runs.sh; scripts/snow-lifecycle-preflight/checks.sh reads .snosi_commit, and run-firn-install-tests.yaml clones snosi's default branch only for the MOK certificate.",
+  "promoted_to": "AGENTS.md"
+}
