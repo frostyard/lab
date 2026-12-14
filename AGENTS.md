@@ -64,6 +64,66 @@ ADR-0018, ADR-0029). Edit only the canonical paths.
 - Tests that read a run record read a frozen copy in
   `tests/fixtures/run-records/`; never edit those copies.
 
+## Releases and dependencies
+
+- Tag format: none. The repository has no tags and no GitHub releases.
+- How a release starts: there is no release and no packaged artifact. Two
+  Argo CD Applications reconcile this repository's content, each watching 1
+  path: `argo/workflow-templates` (`argocd/application.yaml`) and `manifests`
+  (`argocd/infra-application.yaml`); through Argo CD, a merge outside those 2
+  paths changes nothing in the cluster. The QA dashboard is the only deploy
+  from GitHub Actions (`.github/workflows/pages.yml`): a push to `main` on
+  `site/**`, `scripts/fetch-runs-data.sh`, `scripts/check_runs_freshness.py`
+  or the workflow file, plus a schedule at :15 and :45 and a manual
+  dispatch; `labeler.yml` writes issue labels and is not a deploy. The
+  in-cluster `publish-results` CronWorkflow (`manifests/publish-results.yaml`,
+  every 30 minutes) is the other path from `main` into the cluster: each run
+  shallow-clones `main` and runs `scripts/publish-runs.sh`, which collects
+  the run data with `scripts/collect_runs.py` and commits `runs.json` as the
+  only file of the orphan branch `data/runs`, skipping the push when the run
+  data did not change; the site build reads it from there.
+- Who tags: nobody. Agents never tag, push tags or release, and never start
+  the `pages` workflow or the `publish-results` CronWorkflow.
+- Version rule: none. There is no release version: `site/package.json` is
+  private.
+- Internal dependencies:
+  - frostyard/core's pr-triage workflow, pinned to a commit in
+    `.github/workflows/risk-paths.yml`;
+  - core's `scripts/lib/risk-paths.mjs` and
+    `scripts/check-corrections.mjs`, copied and sha256-pinned in
+    `scripts/check-template.mjs`;
+  - core's ADR-0090 `scripts/check-action-pin-tags.sh` byte for byte,
+    sha256-pinned in `tests/test_action_pin_tags.py`;
+  - frostyard/testsuite's default branch `main`, the `testsuite-branch`
+    parameter overriding it (the `testsuite-repo` and `testsuite-branch`
+    parameters of `argo/workflow-templates/snosi-qa-pipeline.yaml`,
+    `run-container-tests.yaml` and `image-poller.yaml`);
+  - the product images `ghcr.io/frostyard/{snow,floe,snowfield,sundog}`,
+    built and published by frostyard/snosi; the poller queues the QA
+    pipeline only when a configured tag (`latest` or `forky`) shows a
+    changed digest and the run sets `run-qa` true
+    (`argo/workflow-templates/image-poller.yaml`);
+  - the installer ISO, an input rather than a pin: `run-firn-install-tests`
+    takes `iso-url` and `iso-sha256` for the immutable ISO that snosi builds
+    (`argo/workflow-templates/run-firn-install-tests.yaml`);
+  - frostyard/problem-intake's Worker, for the report probe's lab intake:
+    the setup script clones it and checks out a 40-hex commit before running
+    `wrangler dev`
+    (`argo/workflow-templates/snow-bootc-lifecycle-scripts.yaml`);
+  - `shared/native-ab/keys/` from snosi at the run's `snosi_commit`, which
+    the lifecycle lane's manifest pins
+    (`scripts/snow-lifecycle-preflight/checks.sh`,
+    `argo/workflow-templates/snow-bootc-lifecycle-scripts.yaml`); the
+    separate `run-firn-install-tests` lane instead shallow-clones snosi's
+    default branch for the MOK certificate when `/src/snosi` is absent
+    (`argo/workflow-templates/run-firn-install-tests.yaml`).
+- Who uses this repository: the snosi maintainers, who read the dashboard to
+  learn whether a published image is good, and frostyard/testsuite, whose
+  scenarios run here through the poller's QA lanes.
+- Write each fact here from the workflow, script or config that decides
+  it, and use `only` or `nothing` only after checking every path that
+  reaches the outcome.
+
 ## Documentation rules
 
 `docs/` follows core's four-category shape — see the table and conventions
