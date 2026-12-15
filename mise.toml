@@ -7,4 +7,4 @@ lockfile = true
 # The template gate (make verify-template) runs scripts/check-template.mjs and
 # the Node tests. Node 24 LTS. The site and the Playwright suite keep their own
 # Node matrix in .github/workflows/ (ci.yml, e2e.yml, pages.yml).
-node = "24.22.2"
+node = "24.24.0"
