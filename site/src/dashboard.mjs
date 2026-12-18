@@ -13,8 +13,10 @@ const laneKeyOf = (product, stream = 'latest') => `image-poll-${product}-${strea
 // Every product poll lane: all -latest first, then all -forky (ADR-0022).
 export const PRODUCT_LANE_KEYS = STREAMS.flatMap((stream) =>
   PRODUCTS.map((product) => laneKeyOf(product, stream)));
-const productKey = (name) => PRODUCT_LANE_KEYS
-  .find((key) => name === key || name?.startsWith(`${key}-`));
+// Names come from collected JSON: anything but a string matches no product.
+const productKey = (name) => (typeof name === 'string'
+  ? PRODUCT_LANE_KEYS.find((key) => name === key || name.startsWith(`${key}-`))
+  : undefined);
 
 export function productOf(run) {
   return productKey(run?.laneKey) || productKey(run?.name);

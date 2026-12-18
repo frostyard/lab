@@ -354,3 +354,58 @@ test('a legacy product lane fills a slot only while it is the first retained mat
   assert.equal(slotOf(productLanes([explicit, legacy]), 'image-poll-sundog-latest'), explicit);
   assert.equal(slotOf(productLanes([legacy]), 'image-poll-sundog-latest').runs, 2);
 });
+
+// Regression guard for #295: a poll record's name comes from collected JSON, so
+// a truthy non-string name must match no product instead of throwing, and a
+// valid lane key still decides the lane's slot.
+test('a malformed latest run name matches no product and keeps a valid lane key', () => {
+  const malformed = [42, true, { name: 'image-poll-snow-latest-1' }, ['image-poll-snow-latest']];
+  for (const name of malformed) {
+    assert.equal(dashboard.productOf({ name }), undefined, `name ${JSON.stringify(name)}`);
+    assert.equal(dashboard.productOf({ laneKey: 'image-poll-floe-forky', name }), 'image-poll-floe-forky');
+    assert.deepEqual(legacyProductLanes([{ name, phase: 'Succeeded' }]), []);
+
+    const keyed = { laneKey: 'image-poll-floe-latest', latest: { name, phase: 'Succeeded' } };
+    const other = { kind: 'maintenance', laneKey: 'prune', latest: { name, phase: 'Failed' } };
+    const lanes = productLanes([other, keyed]);
+    assert.equal(lanes[0], other);
+    assert.equal(slotOf(lanes, 'image-poll-floe-latest'), keyed);
+    assert.deepEqual(lanes.slice(1).filter((lane) => lane.latest).map((lane) => lane.laneKey),
+      ['image-poll-floe-latest'], 'no slot is invented from a malformed name');
+    assert.equal(laneState(other, generated), 'danger');
+  }
+  // A missing name and a valid name keep their meaning.
+  assert.equal(dashboard.productOf({}), undefined);
+  assert.equal(dashboard.productOf({ name: undefined }), undefined);
+  assert.equal(dashboard.productOf(null), undefined);
+  assert.equal(dashboard.productOf({ name: 'image-poll-sundog-forky-2' }), 'image-poll-sundog-forky');
+  assert.equal(dashboard.productOf({ name: 'image-poll-sundog-forky' }), 'image-poll-sundog-forky');
+});
+
+// Non-product lanes keep their input order ahead of the full roster even when
+// product lanes sit between them; the roster stays in PRODUCT_LANE_KEYS order.
+test('interleaved non-product lanes keep input order before the full roster', () => {
+  const first = { kind: 'maintenance', laneKey: 'prune', latest: { name: 'prune-1', phase: 'Succeeded' } };
+  const second = { kind: 'maintenance', laneKey: 'backup', latest: { name: 'backup-1', phase: 'Failed' } };
+  const sundog = { laneKey: 'image-poll-sundog-forky', latest: { name: 'image-poll-sundog-forky-1' } };
+  const snowViaName = { laneKey: 'image-poll-snow-latest-2', latest: { name: 'image-poll-snow-latest-7' } };
+  const snowExact = { laneKey: 'image-poll-snow-latest', latest: { name: 'note' } };
+  const runs = [
+    { name: 'image-poll-floe-latest-3', phase: 'Succeeded', started: '2026-09-24T21:00:00Z', template: 'image-poller' },
+  ];
+
+  const lanes = dashboard.displayLanes({ lanes: [sundog, first, snowViaName, second, snowExact], runs });
+  assert.deepEqual(lanes.slice(0, 2), [first, second]);
+  assert.equal(lanes.length, 2 + roster.length);
+  assert.deepEqual(lanes.slice(2).map((lane) => lane.laneKey === snowViaName.laneKey
+    ? 'image-poll-snow-latest' : lane.laneKey), roster);
+  // First match wins, the legacy fallback fills its slot, empty slots stay empty.
+  assert.equal(slotOf(lanes, 'image-poll-snow-latest'), snowViaName);
+  assert.equal(slotOf(lanes, 'image-poll-sundog-forky'), sundog);
+  assert.equal(slotOf(lanes, 'image-poll-floe-latest').latest.name, 'image-poll-floe-latest-3');
+  assert.equal(slotOf(lanes, 'image-poll-floe-latest').runs, 1);
+  assert.equal(slotOf(lanes, 'image-poll-snowfield-latest').latest, null);
+
+  const swapped = productLanes([second, sundog, first]);
+  assert.deepEqual(swapped.slice(0, 2), [second, first]);
+});
