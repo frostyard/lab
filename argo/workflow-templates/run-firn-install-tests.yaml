@@ -243,7 +243,7 @@ spec:
 
         # ── generate the recipe for this cell ──
         {
-          echo 'version = 1'
+          echo 'version = 2'
           echo '[image]'
           echo 'family = "bootc"'
           echo 'ref = "ghcr.io/frostyard/${IMAGE}:latest"'

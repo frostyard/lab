@@ -7,6 +7,7 @@ import hashlib
 import json
 import re
 import time
+import tomllib
 
 import pytest
 import yaml
@@ -1257,6 +1258,50 @@ def test_one_public_passphrase_feeds_the_install_file_and_the_serial_prompt(lane
     assert "printf '%s' 'firn-qa-passphrase' > /run/firn-qa-pass.txt" in rendered
     assert 'passphrase_file = "/run/firn-qa-pass.txt"' in rendered
     assert """printf '%s\\n' "${QA_PASSPHRASE}";""" in _unlock_block(lane)
+
+
+@pytest.mark.parametrize("secureboot", ["false", "true"])
+@pytest.mark.parametrize("enc", ["none", "luks-passphrase", "tpm2-luks", "tpm2-luks-passphrase"])
+def test_emitted_recipe_is_firn_schema_version_2(lane, tmp_path, enc, secureboot):
+    # Firn rejects a version 1 bootc recipe (expired-version) from
+    # 2026-12-30T00:00:00Z on the guest clock (lab#301).
+    guest = _render_install_sh(lane, enc=enc, secureboot=secureboot)
+    install = "\nif firn install /run/firn-qa-recipe.toml "
+    assert guest.count("firn install ") == guest.count(install) == 1
+    # Run only the recipe, secret-file and flag steps: never the disk probe
+    # before them or the install after them. /run becomes ./run under tmp_path,
+    # so no test path is ever part of the script text.
+    steps = guest[guest.index("# ── generate the recipe for this cell ──"):guest.index(install)]
+    run = tmp_path / "run"
+    run.mkdir()
+    result = subprocess.run(
+        ["bash", "-c", "set -eu\nDISK=/dev/example-disk\nopenssl() { echo 0123456789abcdef; }\n"
+         + steps.replace("/run/", "./run/") + '\necho "flags: ${SBF} ${TPM}"'],
+        cwd=tmp_path, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr
+
+    security = {"encryption": enc}
+    files = {"firn-qa-recipe.toml"}
+    if enc.endswith("-passphrase"):
+        security["passphrase_file"] = "/run/firn-qa-pass.txt"
+        files.add("firn-qa-pass.txt")
+    if secureboot == "true":
+        security.update(mok="enroll", mok_password_file="/run/firn-qa-mok.pass")
+        files.add("firn-qa-mok.pass")
+    recipe = (run / "firn-qa-recipe.toml").read_text().replace('"./run/', '"/run/')
+    # The whole recipe: Firn rejects an unknown field, so an extra key fails too.
+    assert tomllib.loads(recipe) == {
+        "version": 2,
+        "image": {"family": "bootc", "ref": "ghcr.io/frostyard/floe:latest"},
+        "target": {"disk": "/dev/example-disk", "filesystem": "btrfs", "btrfs_subvolumes": True},
+        "security": security,
+        "system": {"hostname": "firn-qa"},
+    }
+    # Firn also rejects a missing or world-readable secret file.
+    assert {path.name for path in run.iterdir()} == files
+    assert all((run / name).stat().st_mode & 0o777 == 0o600 for name in files - {"firn-qa-recipe.toml"})
+    sbf, tpm = "on" if secureboot == "true" else "off", "on" if enc.startswith("tpm2") else "off"
+    assert result.stdout.splitlines()[-1] == f"flags: {sbf} {tpm}"
 
 
 @pytest.mark.parametrize("console,want", [
