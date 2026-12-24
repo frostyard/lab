@@ -101,6 +101,14 @@ spec:
         # instead of trusting the branch name. Resolve it before announcing
         # success: a failed lookup must not leave a success-looking line.
         testsuite_commit="$(git -C "/workspace/testsuite" rev-parse --verify HEAD)"
+        # clone --branch also accepts tags. Require the exact local branch
+        # before reporting success; a tag checkout leaves HEAD detached.
+        if ! testsuite_ref="$(git -C "/workspace/testsuite" symbolic-ref --quiet HEAD)" ||
+          [ "${testsuite_ref}" != "refs/heads/${TESTSUITE_BRANCH}" ]; then
+          printf 'Testsuite branch not checked out: %s (tags are not accepted)\n' \
+            "${TESTSUITE_BRANCH}" >&2
+          exit 1
+        fi
         echo "Cloned testsuite @ ${TESTSUITE_BRANCH}"
         echo "Testsuite commit: ${testsuite_commit}"
     script:

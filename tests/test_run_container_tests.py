@@ -6,7 +6,7 @@ wiring from the template, renders the Argo expressions the way the controller
 does (environment values, never script source), applies the Kubernetes
 ``EnvVar`` escaping rule, and runs the result against a synthetic local Git
 repository. The clone depth, the requested branch, a moving remote branch, a
-literal-dollar branch and repository, the logged commit and both failure paths
+literal-dollar branch and repository, the logged commit, and branch/tag handling
 are checked with no network, no cluster and no credentials.
 """
 
@@ -338,6 +338,39 @@ def test_git_sync_logs_the_cloned_testsuite_commit(tmp_path, object_format):
     assert "Cloned testsuite" not in broken.stdout
     assert "Testsuite commit:" not in broken.stdout
     assert "synthetic HEAD lookup failure" in broken.stderr
+
+
+@pytest.mark.parametrize("has_branch", [False, True], ids=["tag-only", "branch-and-tag"])
+def test_git_sync_requires_a_branch_even_when_a_tag_exists(tmp_path, object_format, has_branch):
+    clean_env = git_env(tmp_path / "home", GIT_DEFAULT_HASH=object_format)
+    origin, main_commit, branch_commit = synthetic_repo(tmp_path, clean_env, object_format)
+    # Give the tag a different commit so checking it out cannot pass as the branch.
+    git("tag", BRANCH, main_commit, cwd=origin, env=clean_env)
+    if not has_branch:
+        git("branch", "-D", BRANCH, cwd=origin, env=clean_env)
+
+    params = {"testsuite-repo": origin.as_uri(), "testsuite-branch": BRANCH}
+    container = git_sync_container()
+    env = {**clean_env, **pod_env(argo_env_entries(container, params))}
+    workspace = tmp_path / "workspace"
+    result = run_git_sync(git_sync_script(container, workspace), tmp_path, env)
+
+    if not has_branch:
+        assert result.returncode != 0, (result.stdout, result.stderr)
+        assert f"Testsuite branch not checked out: {BRANCH}" in result.stderr
+        for stream in (result.stdout, result.stderr):
+            assert "Cloned testsuite" not in stream
+            assert "Testsuite commit:" not in stream
+        return
+
+    assert result.returncode == 0, result.stderr
+    checkout = workspace / "testsuite"
+    assert git("symbolic-ref", "HEAD", cwd=checkout, env=clean_env) == f"refs/heads/{BRANCH}"
+    assert git("rev-parse", "--verify", "HEAD", cwd=checkout, env=clean_env) == branch_commit
+    assert result.stdout.splitlines() == [
+        "Cloned testsuite @ " + BRANCH,
+        "Testsuite commit: " + branch_commit,
+    ]
 
 
 def test_git_sync_preserves_literal_dollars(tmp_path):
