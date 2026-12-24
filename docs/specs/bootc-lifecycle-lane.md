@@ -188,6 +188,18 @@ names (`[a-z][a-z0-9-]{0,31}`), 1-16 unique unit names ending in `.service`,
 and `path` (a file below `/etc`, no `..` part). With this key the rule
 `version_n < version_n_plus_1` becomes `version_distinct`, because the lane
 never stages N+1; N+1 is only the current target of the controlled tag.
+For a new Snow run, use extensions present in the catalog for the selected
+image. For example, this `sysext_probe` block checks retained Incus and Nix
+units without asking for a one-time first-start file:
+
+```json
+{
+  "features": ["incus", "nix"],
+  "units": ["incus.socket", "incus-lxcfs.service", "nix.mount", "nix-sysext-setup.service"],
+  "first_start": []
+}
+```
+
 `sysext-enable` first saves the existing `/usr/lib/sysusers.d` fragments, then
 runs `updex features enable <feature> --now` for each feature and waits up to
 180 s for every `units` entry to be `active`; `sysext-reboot` only waits and

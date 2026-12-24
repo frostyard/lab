@@ -155,7 +155,7 @@ def test_report_probe_normalizes_for_every_product(qa, product, intake):
 @pytest.mark.parametrize("other", [
     {"problems_probe": {"path": "fresh"}},
     {"first_login_probe": {"session_wait": 120, "app_wait": 60}},
-    {"sysext_probe": {"features": ["notesd"], "units": ["frostmail.service"], "first_start": []}},
+    {"sysext_probe": {"features": ["incus"], "units": ["incus.socket"], "first_start": []}},
 ])
 def test_report_probe_never_travels_with_the_other_probes(qa, other):
     m = probe_manifest()
