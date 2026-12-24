@@ -117,7 +117,7 @@ def test_problems_probe_rejects_unsafe_input(qa, change):
 
 def test_problems_probe_never_travels_with_the_other_probes(qa):
     m = probe_manifest()
-    m["sysext_probe"] = {"features": ["notesd"], "units": ["frostmail.service"], "first_start": []}
+    m["sysext_probe"] = {"features": ["incus"], "units": ["incus.socket"], "first_start": []}
     with pytest.raises(qa.GateError, match="^manifest_fields$"):
         qa.normalize(m)
     m = probe_manifest()

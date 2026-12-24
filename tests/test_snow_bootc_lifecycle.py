@@ -4028,16 +4028,19 @@ def test_record_and_error_readers_share_lf_line_boundaries(qa, tmp_path, capsys)
 # ---------------------------------------------------------------------------
 
 SYSEXT_BOOT_ID = "87654321-1234-4234-8234-123456789abc"
-SYSEXT_PROBE = {"features": ["notesd", "maild"],
-                "units": ["frostnotes.service", "frostmail.service"],
-                "first_start": [{"unit": "frostmail-secrets-key.service",
-                                 "path": "/etc/credstore.encrypted/frostmail-secrets-key"}]}
-SECRET_PATH = "/etc/credstore.encrypted/frostmail-secrets-key"
+FIRST_START_PATH = "/etc/lab-fixture/first-start"
+# The features and checked units ship in Snow; the first-start unit and file
+# are synthetic so these mocks still exercise first-start checks.
+SYSEXT_PROBE = {
+    "features": ["nix", "incus"],
+    "units": ["nix-sysext-setup.service", "incus-lxcfs.service"],
+    "first_start": [{"unit": "fixture-first-start.service", "path": FIRST_START_PATH}],
+}
 DEV_PLAN = Path(__file__).resolve().parents[1] / "tests/fixtures/run-records/snow-sysext-probe-2026-10-28/manifest.json"
 
 
 # snosi#1189 evidence: the target's load state as the guest records it.
-SYSEXT_TARGET = {"LoadState": "loaded", "NeedDaemonReload": "no", "Upholds": "frostnotes.service"}
+SYSEXT_TARGET = {"LoadState": "loaded", "NeedDaemonReload": "no", "Upholds": "nix-sysext-setup.service"}
 
 
 def sysext_manifest():
@@ -4054,8 +4057,8 @@ def sysext_normalized(tmp_path, qa, m=None):
 
 def sysext_record(phase="sysext-enable", **overrides):
     record = dict(phase=phase, nonce=NONCE, boot_id=SYSEXT_BOOT_ID, booted_digest=N,
-                  updex={}, merged={"names": ["maild", "notesd"], "reported": ["maild", "notesd"]},
-                  links={"notesd": "notesd.raw", "maild": "maild.raw"}, units={}, target=dict(SYSEXT_TARGET),
+                  updex={}, merged={"names": ["incus", "nix"], "reported": ["incus", "nix"]},
+                  links={"nix": "nix.raw", "incus": "incus.raw"}, units={}, target=dict(SYSEXT_TARGET),
                   first_start={},
                   sysusers={"fragments": [], "users": {}, "groups": {}, "memberships": {}},
                   extra_journal={}, failures=[])
@@ -4077,7 +4080,8 @@ def sysext_payload(line):
     return json.loads(zlib.decompress(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))))
 
 
-def test_sysext_dev_plan_normalizes_with_a_distinct_version_rule(qa):
+def test_historical_sysext_dev_plan_normalizes_with_a_distinct_version_rule(qa):
+    # Frozen evidence from the 2026-10-28 run, not a manifest for current Snow.
     plan = json.loads(DEV_PLAN.read_text())
     # N is newer than N+1 in the probe plan: only the two versions must differ.
     assert plan["version_n"] > plan["version_n_plus_1"]
@@ -4089,19 +4093,19 @@ def test_sysext_dev_plan_normalizes_with_a_distinct_version_rule(qa):
     lambda p: p.update(extra="x"),
     lambda p: p.pop("units"),
     lambda p: p.update(features=[]),
-    lambda p: p.update(features=["Notesd"]),
-    lambda p: p.update(features=["notesd", "notesd"]),
+    lambda p: p.update(features=["Nix"]),
+    lambda p: p.update(features=["nix", "nix"]),
     lambda p: p.update(features=["feature-%d" % index for index in range(9)]),
-    lambda p: p.update(units=["frostmail"]),
-    lambda p: p.update(units=["frostmail.service", "frostmail.service"]),
+    lambda p: p.update(units=["incus-lxcfs"]),
+    lambda p: p.update(units=["incus-lxcfs.service", "incus-lxcfs.service"]),
     # lab#142: only .service, .socket and .mount are accepted.
     lambda p: p.update(units=["nix.automount"]),
     lambda p: p.update(units=["x.timer"]),
     lambda p: p.update(units=["x.path"]),
     lambda p: p.update(units=["x.target"]),
     lambda p: p.update(first_start=[{"unit": "nix.mount", "path": "/etc/x"}]),
-    lambda p: p.update(units=["frostmail.service"] + ["unit%d.service" % index for index in range(16)]),
-    lambda p: p.update(first_start=[{"unit": "frostmail-secrets-key.socket", "path": "/etc/x"}]),
+    lambda p: p.update(units=["incus-lxcfs.service"] + ["unit%d.service" % index for index in range(16)]),
+    lambda p: p.update(first_start=[{"unit": "fixture-first-start.socket", "path": "/etc/x"}]),
     lambda p: p.update(first_start=[{"unit": "key.service", "path": "etc/credstore"}]),
     lambda p: p.update(first_start=[{"unit": "key.service", "path": "/etc/../shadow"}]),
     lambda p: p.update(first_start=[{"unit": "key.service", "path": "/etc/a/a/a/a/a"}]),
@@ -4130,8 +4134,8 @@ def test_lab142_dev_plan_normalizes_with_the_mount_unit(qa):
 def test_sysext_probe_accepts_a_mount_unit(qa):
     # lab#142: the probe must check nix.mount.
     m = sysext_manifest()
-    m["sysext_probe"]["units"] = ["frostmail.service", "nix.mount"]
-    assert qa.normalize(m)["sysext_probe"]["units"] == ["frostmail.service", "nix.mount"]
+    m["sysext_probe"]["units"] = ["incus-lxcfs.service", "nix.mount"]
+    assert qa.normalize(m)["sysext_probe"]["units"] == ["incus-lxcfs.service", "nix.mount"]
 
 
 def test_version_rule_follows_the_sysext_mode(qa):
@@ -4165,12 +4169,12 @@ def test_sysext_phase_prints_guest_failures_and_still_writes_the_record(qa, tmp_
     normalized = sysext_normalized(tmp_path, qa)
     serial = tmp_path / "serial"
     serial.write_text(sysext_serial(qa, sysext_record(
-        failures=["not_merged:maild", "unit_inactive:frostmail.service"])))
+        failures=["not_merged:incus", "unit_inactive:incus-lxcfs.service"])))
     out = tmp_path / "sysext-enable.json"
     assert qa.main(["sysext-phase", str(normalized), "sysext-enable", NONCE, "none",
                     str(serial), str(out)]) == 0
-    assert capsys.readouterr().out.splitlines()[1] == "failures=not_merged:maild,unit_inactive:frostmail.service"
-    assert json.loads(out.read_text())["failures"] == ["not_merged:maild", "unit_inactive:frostmail.service"]
+    assert capsys.readouterr().out.splitlines()[1] == "failures=not_merged:incus,unit_inactive:incus-lxcfs.service"
+    assert json.loads(out.read_text())["failures"] == ["not_merged:incus", "unit_inactive:incus-lxcfs.service"]
 
 
 @pytest.mark.parametrize("damage,code", [
@@ -4227,7 +4231,7 @@ def run_sysext_phase(qa, tmp_path, record):
 
 
 def test_sysext_phase_accepts_the_load_evidence_and_keeps_it(qa, tmp_path, capsys):
-    record = sysext_record(units={"frostnotes.service": sysext_unit_entry(LoadState=None)},
+    record = sysext_record(units={"nix-sysext-setup.service": sysext_unit_entry(LoadState=None)},
                            target={"LoadState": None, "NeedDaemonReload": None, "Upholds": ""})
     code, out = run_sysext_phase(qa, tmp_path, record)
     assert code == 0
@@ -4236,7 +4240,7 @@ def test_sysext_phase_accepts_the_load_evidence_and_keeps_it(qa, tmp_path, capsy
 
 
 def test_sysext_need_daemon_reload_changes_no_verdict(qa, tmp_path, capsys):
-    record = sysext_record(units={"frostnotes.service": sysext_unit_entry(NeedDaemonReload="yes")},
+    record = sysext_record(units={"nix-sysext-setup.service": sysext_unit_entry(NeedDaemonReload="yes")},
                            target=dict(SYSEXT_TARGET, NeedDaemonReload="yes"))
     code, _ = run_sysext_phase(qa, tmp_path, record)
     assert code == 0
@@ -4251,11 +4255,11 @@ def test_sysext_need_daemon_reload_changes_no_verdict(qa, tmp_path, capsys):
     lambda r: r["target"].update(LoadState=["loaded"]),
     lambda r: r["target"].update(Upholds="x" * 1025),
     lambda r: r["target"].update(extra="x"),
-    lambda r: r["units"]["frostnotes.service"].pop("LoadState"),
-    lambda r: r["units"]["frostnotes.service"].update(NeedDaemonReload=1),
+    lambda r: r["units"]["nix-sysext-setup.service"].pop("LoadState"),
+    lambda r: r["units"]["nix-sysext-setup.service"].update(NeedDaemonReload=1),
 ])
 def test_sysext_phase_rejects_malformed_load_evidence(qa, tmp_path, capsys, damage):
-    record = sysext_record(units={"frostnotes.service": sysext_unit_entry()})
+    record = sysext_record(units={"nix-sysext-setup.service": sysext_unit_entry()})
     damage(record)
     code, out = run_sysext_phase(qa, tmp_path, record)
     assert code == 1 and not out.exists()
@@ -4265,12 +4269,12 @@ def test_sysext_phase_rejects_malformed_load_evidence(qa, tmp_path, capsys, dama
 def test_sysext_reboot_does_not_compare_the_load_evidence(qa, tmp_path, capsys):
     normalized = sysext_normalized(tmp_path, qa)
     enable = sysext_record("sysext-enable", target=dict(SYSEXT_TARGET, NeedDaemonReload="yes"),
-                           units={"frostnotes.service": sysext_unit_entry(LoadState="not-found")})
+                           units={"nix-sysext-setup.service": sysext_unit_entry(LoadState="not-found")})
     enable_path = tmp_path / "sysext-enable.json"
     enable_path.write_bytes(qa.canonical(enable))
     serial = tmp_path / "serial"
     serial.write_text(sysext_serial(qa, sysext_record("sysext-reboot",
-                                    units={"frostnotes.service": sysext_unit_entry()})))
+                                    units={"nix-sysext-setup.service": sysext_unit_entry()})))
     out = tmp_path / "sysext-reboot.json"
     assert qa.main(["sysext-phase", str(normalized), "sysext-reboot", NONCE, "none",
                     str(serial), str(out), str(enable_path)]) == 0
@@ -4292,20 +4296,20 @@ def test_sysext_phase_ignores_a_copy_that_does_not_decode(qa, tmp_path, capsys):
 def test_sysext_reboot_adds_host_failures_from_the_enable_record(qa, tmp_path, capsys):
     normalized = sysext_normalized(tmp_path, qa)
     enable = sysext_record("sysext-enable",
-                           first_start={"frostmail-secrets-key.service": {"exists": True, "sha256": "a" * 64,
-                                                                    "ConditionResult": "yes"}},
-                           sysusers={"fragments": ["frostmail.conf"],
-                                     "users": {"frostmail": {"present": True, "uid": 990}},
-                                     "groups": {"frostmail": {"present": True, "gid": 990}},
+                           first_start={"fixture-first-start.service": {"exists": True, "sha256": "a" * 64,
+                                                                        "ConditionResult": "yes"}},
+                           sysusers={"fragments": ["nix.conf"],
+                                     "users": {"nixbld1": {"present": True, "uid": 30001}},
+                                     "groups": {"nixbld": {"present": True, "gid": 30000}},
                                      "memberships": {}})
     enable_path = tmp_path / "sysext-enable.json"
     enable_path.write_text(json.dumps(enable))
     reboot = sysext_record("sysext-reboot",
-                           first_start={"frostmail-secrets-key.service": {"exists": True, "sha256": "b" * 64,
-                                                                    "ConditionResult": "no"}},
-                           sysusers={"fragments": ["frostmail.conf"],
-                                     "users": {"frostmail": {"present": True, "uid": 991}},
-                                     "groups": {"frostmail": {"present": True, "gid": 990}},
+                           first_start={"fixture-first-start.service": {"exists": True, "sha256": "b" * 64,
+                                                                        "ConditionResult": "no"}},
+                           sysusers={"fragments": ["nix.conf"],
+                                     "users": {"nixbld1": {"present": True, "uid": 30002}},
+                                     "groups": {"nixbld": {"present": True, "gid": 30000}},
                                      "memberships": {}})
     serial = tmp_path / "serial"
     serial.write_text(sysext_serial(qa, reboot))
@@ -4314,48 +4318,48 @@ def test_sysext_reboot_adds_host_failures_from_the_enable_record(qa, tmp_path, c
     assert qa.main(["sysext-phase", str(normalized), "sysext-reboot", NONCE, "none",
                     str(serial), str(out), str(enable_path)]) == 0
     assert capsys.readouterr().out.splitlines()[1] == (
-        "failures=first_start_changed:frostmail-secrets-key.service,sysusers_changed:frostmail")
+        "failures=first_start_changed:fixture-first-start.service,sysusers_changed:nixbld1")
     written = json.loads(out.read_text())
-    assert written["host_failures"] == ["first_start_changed:frostmail-secrets-key.service",
-                                        "sysusers_changed:frostmail"]
+    assert written["host_failures"] == ["first_start_changed:fixture-first-start.service",
+                                        "sysusers_changed:nixbld1"]
     # An unchanged reboot record adds nothing.
     same = sysext_record("sysext-reboot",
-                         first_start={"frostmail-secrets-key.service": {"exists": True, "sha256": "a" * 64,
-                                                                        "ConditionResult": "no"}},
+                         first_start={"fixture-first-start.service": {"exists": True, "sha256": "a" * 64,
+                                                                      "ConditionResult": "no"}},
                          sysusers=enable["sysusers"])
     serial.write_text(sysext_serial(qa, same))
     assert qa.main(["sysext-phase", str(normalized), "sysext-reboot", NONCE, "none",
                     str(serial), str(out), str(enable_path)]) == 0
     assert capsys.readouterr().out.splitlines()[1] == "failures=none"
-    # The key existed after the enable boot: a reboot that runs the unit again is a rerun.
+    # The file existed after the enable boot: a reboot that runs the unit again is a rerun.
     rerun = sysext_record("sysext-reboot",
-                          first_start={"frostmail-secrets-key.service": {"exists": True, "sha256": "a" * 64,
-                                                                         "ConditionResult": "yes"}},
+                          first_start={"fixture-first-start.service": {"exists": True, "sha256": "a" * 64,
+                                                                       "ConditionResult": "yes"}},
                           sysusers=enable["sysusers"])
     serial.write_text(sysext_serial(qa, rerun))
     assert qa.main(["sysext-phase", str(normalized), "sysext-reboot", NONCE, "none",
                     str(serial), str(out), str(enable_path)]) == 0
-    assert capsys.readouterr().out.splitlines()[1] == "failures=first_start_rerun:frostmail-secrets-key.service"
+    assert capsys.readouterr().out.splitlines()[1] == "failures=first_start_rerun:fixture-first-start.service"
 
 
 def test_sysext_reboot_first_made_after_the_enable_boot_is_no_host_failure(qa, tmp_path, capsys):
     # dev-snow-bootc-lifecycle-mjhb4: accounts absent in the enable boot (no
-    # sysusers on a live refresh) and present after the reboot; a key first made
+    # sysusers on a live refresh) and present after the reboot; a file first made
     # in the reboot boot. Neither is a change or a rerun.
     normalized = sysext_normalized(tmp_path, qa)
     enable = sysext_record("sysext-enable",
-                           first_start={"frostmail-secrets-key.service": {"exists": False, "sha256": None,
-                                                                          "ConditionResult": "no"}},
-                           sysusers={"fragments": ["frostmail.conf"],
-                                     "users": {"frostmail": {"present": False, "uid": None}},
+                           first_start={"fixture-first-start.service": {"exists": False, "sha256": None,
+                                                                        "ConditionResult": "no"}},
+                           sysusers={"fragments": ["nix.conf"],
+                                     "users": {"nixbld1": {"present": False, "uid": None}},
                                      "groups": {}, "memberships": {}})
     enable_path = tmp_path / "sysext-enable.json"
     enable_path.write_text(json.dumps(enable))
     reboot = sysext_record("sysext-reboot",
-                           first_start={"frostmail-secrets-key.service": {"exists": True, "sha256": "c" * 64,
-                                                                          "ConditionResult": "yes"}},
-                           sysusers={"fragments": ["frostmail.conf"],
-                                     "users": {"frostmail": {"present": True, "uid": 974}},
+                           first_start={"fixture-first-start.service": {"exists": True, "sha256": "c" * 64,
+                                                                        "ConditionResult": "yes"}},
+                           sysusers={"fragments": ["nix.conf"],
+                                     "users": {"nixbld1": {"present": True, "uid": 30001}},
                                      "groups": {}, "memberships": {}})
     serial = tmp_path / "serial"
     serial.write_text(sysext_serial(qa, reboot))
@@ -4376,23 +4380,23 @@ def test_sysext_probe_unit_orders_after_multi_user_target():
 
 
 SYSEXT_STATES = {
-    "frostnotes.service": {"ActiveState": "active", "SubState": "running", "Result": "success",
-                          "NRestarts": "0", "ActiveEnterTimestampMonotonic": "5000000",
-                          "LoadState": "loaded", "NeedDaemonReload": "no"},
-    "frostmail.service": {"ActiveState": "active", "SubState": "running", "Result": "success",
-                          "NRestarts": "0", "ActiveEnterTimestampMonotonic": "5000000",
-                          "LoadState": "loaded", "NeedDaemonReload": "no"},
+    "nix-sysext-setup.service": {"ActiveState": "active", "SubState": "exited", "Result": "success",
+                                "NRestarts": "0", "ActiveEnterTimestampMonotonic": "5000000",
+                                "LoadState": "loaded", "NeedDaemonReload": "no"},
+    "incus-lxcfs.service": {"ActiveState": "active", "SubState": "running", "Result": "success",
+                           "NRestarts": "0", "ActiveEnterTimestampMonotonic": "5000000",
+                           "LoadState": "loaded", "NeedDaemonReload": "no"},
     "multi-user.target": {"LoadState": "loaded", "NeedDaemonReload": "no",
-                          "Upholds": "frostnotes.service frostmail.service"},
-    "frostmail-secrets-key.service": {"ActiveState": "active", "Result": "success", "ConditionResult": "no",
-                                      "ExecMainStartTimestampMonotonic": "123456", "ExecMainStatus": "0"},
+                          "Upholds": "nix-sysext-setup.service incus-sysext-setup.service"},
+    "fixture-first-start.service": {"ActiveState": "active", "Result": "success", "ConditionResult": "no",
+                                    "ExecMainStartTimestampMonotonic": "123456", "ExecMainStatus": "0"},
 }
-SYSEXT_MERGED = {"hierarchies": [{"hierarchy": "/usr", "extensions": [{"name": "notesd"}, {"name": "maild"}]},
+SYSEXT_MERGED = {"hierarchies": [{"hierarchy": "/usr", "extensions": [{"name": "nix"}, {"name": "incus"}]},
                                  {"hierarchy": "/opt", "extensions": [{"name": "foreign"}]}]}
-FROSTMAIL_FRAGMENT = ('# created by the extension\n'
-                      'u frostmail - "Frostmail account"\n'
-                      'g frostmail -\n'
-                      'm frostmail frostmail\n')
+NIX_FRAGMENT = ('# one build user from the Nix fragment\n'
+                'g nixbld 30000\n'
+                'u nixbld1 30001:30000 "Nix build user 1" /var/empty /usr/sbin/nologin\n'
+                'm nixbld1 nixbld\n')
 
 
 def sysext_guest(qa, tmp_path, monkeypatch, *, states=None, after_states=None, journal=b"", updex_rc=0,
@@ -4417,10 +4421,10 @@ def sysext_guest(qa, tmp_path, monkeypatch, *, states=None, after_states=None, j
     for feature in SYSEXT_PROBE["features"]:
         (extensions / (feature + ".raw")).write_bytes(b"extension")
     (sysusers / "core.conf").write_text("u core -\n")
-    key = tmp_path / SECRET_PATH.lstrip("/")
-    key.parent.mkdir(parents=True)
-    key.write_bytes(b"public-key-material")
-    key.chmod(0o600)
+    first_start_file = tmp_path / FIRST_START_PATH.lstrip("/")
+    first_start_file.parent.mkdir(parents=True)
+    first_start_file.write_bytes(b"fixture-data")
+    first_start_file.chmod(0o600)
     monkeypatch.setattr(qa, "GUEST_MANIFEST", normalized)
     monkeypatch.setattr(qa, "GUEST_PATHS", {**qa.GUEST_PATHS, "boot_id": boot})
     monkeypatch.setattr(qa, "SYSEXT_STATE", state)
@@ -4456,7 +4460,8 @@ def sysext_guest(qa, tmp_path, monkeypatch, *, states=None, after_states=None, j
         if args[:2] == ["bootc", "status"]:
             return done(0, json.dumps(status).encode())
         if args[:3] == ["updex", "features", "enable"]:
-            (sysusers / "frostmail.conf").write_text(FROSTMAIL_FRAGMENT)
+            if args[3] == "nix":
+                (sysusers / "nix.conf").write_text(NIX_FRAGMENT)
             return done(updex_rc, b"enabled extension\n")
         if args[0] == "systemctl":
             properties = args[2].split("=", 1)[1]
@@ -4467,43 +4472,46 @@ def sysext_guest(qa, tmp_path, monkeypatch, *, states=None, after_states=None, j
             return done(0, journal)
         if args[:2] == ["systemd-sysext", "status"]:
             return done(0, json.dumps(SYSEXT_MERGED).encode())
-        if args[:3] == ["getent", "passwd", "frostmail"]:
-            return done(0, b"frostmail:x:990:990::/:/usr/sbin/nologin\n")
-        if args[:3] == ["getent", "group", "frostmail"]:
-            return done(0, b"frostmail:x:990:\n")
-        if args[:3] == ["id", "-nG", "frostmail"]:
-            return done(0, b"frostmail\n")
+        if args[:3] == ["getent", "passwd", "nixbld1"]:
+            return done(0, b"nixbld1:x:30001:30000::/var/empty:/usr/sbin/nologin\n")
+        if args[:3] == ["getent", "group", "nixbld"]:
+            return done(0, b"nixbld:x:30000:\n")
+        if args[:3] == ["id", "-nG", "nixbld1"]:
+            return done(0, b"nixbld\n")
         pytest.fail(f"unexpected guest tool {args}")
 
     monkeypatch.setattr(qa.subprocess, "run", fake_run)
-    return credentials, calls, state, key
+    return credentials, calls, state, first_start_file
 
 
 def test_guest_sysext_collects_a_passing_record(qa, tmp_path, monkeypatch):
-    credentials, calls, state, key = sysext_guest(qa, tmp_path, monkeypatch)
+    credentials, calls, state, _ = sysext_guest(qa, tmp_path, monkeypatch)
     record = sysext_payload(qa.sysext(credentials))
     assert set(record) == qa.SYSEXT_RECORD_FIELDS
     assert record["failures"] == []
     assert record["boot_id"] == SYSEXT_BOOT_ID and record["booted_digest"] == N
     # /usr only: the /opt hierarchy is not what the image ships.
-    assert record["merged"] == {"names": ["maild", "notesd"], "reported": ["maild", "notesd"]}
-    assert record["links"] == {"notesd": "notesd.raw", "maild": "maild.raw"}
-    assert record["units"]["frostnotes.service"]["ActiveState"] == "active"
-    assert record["units"]["frostnotes.service"]["journal"] == []
-    assert record["updex"]["notesd"] == {"rc": 0, "output": ["enabled extension"]}
-    assert record["sysusers"]["fragments"] == ["frostmail.conf"]
-    assert record["sysusers"]["users"]["frostmail"] == {"present": True, "uid": 990}
-    assert record["sysusers"]["groups"]["frostmail"] == {"present": True, "gid": 990}
-    assert record["sysusers"]["memberships"] == {"frostmail:frostmail": True}
-    item = record["first_start"]["frostmail-secrets-key.service"]
-    assert item["exists"] is True and item["size"] == len(b"public-key-material")
-    assert item["mode"] == "0600" and item["sha256"] == hashlib.sha256(b"public-key-material").hexdigest()
+    assert record["merged"] == {"names": ["incus", "nix"], "reported": ["incus", "nix"]}
+    assert record["links"] == {"nix": "nix.raw", "incus": "incus.raw"}
+    assert record["units"]["nix-sysext-setup.service"]["ActiveState"] == "active"
+    assert record["units"]["nix-sysext-setup.service"]["journal"] == []
+    assert record["updex"]["nix"] == {"rc": 0, "output": ["enabled extension"]}
+    assert record["sysusers"]["fragments"] == ["nix.conf"]
+    assert record["sysusers"]["users"]["nixbld1"] == {"present": True, "uid": 30001}
+    assert record["sysusers"]["groups"]["nixbld"] == {"present": True, "gid": 30000}
+    assert record["sysusers"]["memberships"] == {"nixbld1:nixbld": True}
+    item = record["first_start"]["fixture-first-start.service"]
+    assert item["exists"] is True and item["size"] == len(b"fixture-data")
+    assert item["mode"] == "0600" and item["sha256"] == hashlib.sha256(b"fixture-data").hexdigest()
     assert item["ConditionResult"] == "no" and item["ExecMainStartTimestampMonotonic"] == "123456"
     # The "before" list is recorded before any action, in a 0700 directory.
     assert json.loads((state / "sysusers-before.json").read_text()) == ["core.conf"]
     assert state.stat().st_mode & 0o777 == 0o700
     assert ["systemd-sysext", "status", "--json=short"] in calls
-    assert ["updex", "features", "enable", "maild", "--now"] in calls
+    assert [call for call in calls if call[:3] == ["updex", "features", "enable"]] == [
+        ["updex", "features", "enable", "nix", "--now"],
+        ["updex", "features", "enable", "incus", "--now"],
+    ]
     assert "truncated" not in record
 
 
@@ -4511,14 +4519,14 @@ def test_guest_sysext_records_the_load_state_of_units_and_the_target(qa, tmp_pat
     # snosi#1189: evidence only. NeedDaemonReload=yes on the target changes no verdict.
     states = json.loads(json.dumps(SYSEXT_STATES))
     states["multi-user.target"] = {"LoadState": "loaded", "NeedDaemonReload": "yes", "Upholds": ""}
-    states["frostmail.service"]["NeedDaemonReload"] = "yes"
-    states["frostnotes.service"]["LoadState"] = "not-found"
+    states["incus-lxcfs.service"]["NeedDaemonReload"] = "yes"
+    states["nix-sysext-setup.service"]["LoadState"] = "not-found"
     credentials, calls, _, _ = sysext_guest(qa, tmp_path, monkeypatch, states=states)
     record = sysext_payload(qa.sysext(credentials))
     assert record["failures"] == []
     assert record["target"] == {"LoadState": "loaded", "NeedDaemonReload": "yes", "Upholds": ""}
-    assert record["units"]["frostmail.service"]["NeedDaemonReload"] == "yes"
-    assert record["units"]["frostnotes.service"]["LoadState"] == "not-found"
+    assert record["units"]["incus-lxcfs.service"]["NeedDaemonReload"] == "yes"
+    assert record["units"]["nix-sysext-setup.service"]["LoadState"] == "not-found"
     assert ["systemctl", "show", "--property=LoadState,NeedDaemonReload,Upholds", "multi-user.target"] in calls
 
 
@@ -4540,29 +4548,29 @@ def test_guest_sysext_keeps_a_long_upholds_list_within_its_bound(qa, tmp_path, m
 def test_guest_sysext_load_evidence_survives_truncation(qa, tmp_path, monkeypatch):
     blob = ("\n".join(sysext_blob()) + "\n").encode()
     after = json.loads(json.dumps(SYSEXT_STATES))
-    after["frostmail.service"]["NRestarts"] = "1"
+    after["incus-lxcfs.service"]["NRestarts"] = "1"
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after, journal=blob,
                                         token_max=2500)
     record = sysext_payload(qa.sysext(credentials))
     assert record["truncated"] is True
     assert record["target"]["LoadState"] == "loaded"
-    assert record["units"]["frostmail.service"]["LoadState"] == "loaded"
+    assert record["units"]["incus-lxcfs.service"]["LoadState"] == "loaded"
 
 
 def test_guest_sysext_reports_an_inactive_unit_with_its_journal(qa, tmp_path, monkeypatch):
     states = json.loads(json.dumps(SYSEXT_STATES))
-    states["frostmail.service"]["ActiveState"] = "failed"
-    journal = (b"Jan 01 00:00:01 snow systemd[1]: Starting frostmail...\n"
-               b"Jan 01 00:00:02 snow frostmail[42]: token=aabbccddeeff00112233445566778899aabbccdd\n"
-               b"Jan 01 00:00:03 snow frostmail[42]: \x1b[31mfailed\x07 to start\n")
+    states["incus-lxcfs.service"]["ActiveState"] = "failed"
+    journal = (b"Jan 01 00:00:01 snow systemd[1]: Starting incus-lxcfs...\n"
+               b"Jan 01 00:00:02 snow incus-lxcfs[42]: token=aabbccddeeff00112233445566778899aabbccdd\n"
+               b"Jan 01 00:00:03 snow incus-lxcfs[42]: \x1b[31mfailed\x07 to start\n")
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, states=states, journal=journal)
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["unit_inactive:frostmail.service"]
-    lines = record["units"]["frostmail.service"]["journal"]
-    assert lines[0] == "Jan 01 00:00:01 snow systemd[1]: Starting frostmail..."
+    assert record["failures"] == ["unit_inactive:incus-lxcfs.service"]
+    lines = record["units"]["incus-lxcfs.service"]["journal"]
+    assert lines[0] == "Jan 01 00:00:01 snow systemd[1]: Starting incus-lxcfs..."
     assert lines[1].endswith("token=[REDACTED]")
-    assert lines[2] == "Jan 01 00:00:03 snow frostmail[42]: [31mfailed to start"
-    assert record["units"]["frostnotes.service"]["journal"] == []
+    assert lines[2] == "Jan 01 00:00:03 snow incus-lxcfs[42]: [31mfailed to start"
+    assert record["units"]["nix-sysext-setup.service"]["journal"] == []
 
 
 def sysext_blob(seed=b"journal", width=240, count=40):
@@ -4586,42 +4594,42 @@ def test_guest_sysext_drops_the_oldest_lines_until_the_token_fits(qa, tmp_path, 
     record = sysext_payload(line)
     assert record["truncated"] is True
     assert sum(len(lines) for lines in (record["units"][unit]["journal"]
-                                        for unit in ("frostnotes.service", "frostmail.service"))) < 40
+                                        for unit in ("nix-sysext-setup.service", "incus-lxcfs.service"))) < 40
 
 
 def test_guest_sysext_crash_loop_after_the_first_sample_fails(qa, tmp_path, monkeypatch):
     # lab#165: a Type=simple unit in a crash loop samples as active once.
     after_states = json.loads(json.dumps(SYSEXT_STATES))
-    after_states["frostmail.service"]["NRestarts"] = "3"
+    after_states["incus-lxcfs.service"]["NRestarts"] = "3"
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after_states,
-                                        journal=b"Jan 01 00:00:01 snow systemd[1]: Starting frostmail...\n")
+                                        journal=b"Jan 01 00:00:01 snow systemd[1]: Starting incus-lxcfs...\n")
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["unit_restarted:frostmail.service"]
-    entry = record["units"]["frostmail.service"]
+    assert record["failures"] == ["unit_restarted:incus-lxcfs.service"]
+    entry = record["units"]["incus-lxcfs.service"]
     assert entry["NRestartsBefore"] == "0" and entry["NRestarts"] == "3"
     assert entry["journal"] and entry["journal_head"]
-    assert record["units"]["frostnotes.service"]["journal"] == []
-    assert record["units"]["frostnotes.service"]["journal_head"] == []
+    assert record["units"]["nix-sysext-setup.service"]["journal"] == []
+    assert record["units"]["nix-sysext-setup.service"]["journal_head"] == []
 
 
 def test_guest_sysext_unit_that_left_active_before_the_second_sample_fails(qa, tmp_path, monkeypatch):
     # lab#165: active once is not active for the settle window.
     after_states = json.loads(json.dumps(SYSEXT_STATES))
-    after_states["frostmail.service"]["ActiveState"] = "activating"
+    after_states["incus-lxcfs.service"]["ActiveState"] = "activating"
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after_states)
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["unit_inactive:frostmail.service"]
-    assert record["units"]["frostmail.service"]["ActiveState"] == "activating"
+    assert record["failures"] == ["unit_inactive:incus-lxcfs.service"]
+    assert record["units"]["incus-lxcfs.service"]["ActiveState"] == "activating"
 
 
 def test_guest_sysext_new_active_enter_with_the_same_restart_count_fails(qa, tmp_path, monkeypatch):
     # lab#165: the unit restarted, so it is a new active period, not the same one.
     after_states = json.loads(json.dumps(SYSEXT_STATES))
-    after_states["frostmail.service"]["ActiveEnterTimestampMonotonic"] = "9000000"
+    after_states["incus-lxcfs.service"]["ActiveEnterTimestampMonotonic"] = "9000000"
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after_states)
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["unit_restarted:frostmail.service"]
-    entry = record["units"]["frostmail.service"]
+    assert record["failures"] == ["unit_restarted:incus-lxcfs.service"]
+    entry = record["units"]["incus-lxcfs.service"]
     assert entry["ActiveEnterBefore"] == "5000000" and entry["ActiveEnterAfter"] == "9000000"
 
 
@@ -4645,14 +4653,14 @@ def test_guest_sysext_settles_once_and_reads_no_head_for_a_passing_unit(qa, tmp_
 def test_guest_sysext_socket_unit_without_restart_count_passes(qa, tmp_path, monkeypatch):
     # lab#165: a .socket reports no NRestarts, so an absent value is not a restart.
     m = sysext_manifest()
-    m["sysext_probe"]["units"] = ["frostnotes.service", "frostmail.socket"]
+    m["sysext_probe"]["units"] = ["nix-sysext-setup.service", "incus.socket"]
     states = json.loads(json.dumps(SYSEXT_STATES))
-    states["frostmail.socket"] = {"ActiveState": "active", "SubState": "listening",
+    states["incus.socket"] = {"ActiveState": "active", "SubState": "listening",
                                   "Result": "success", "ActiveEnterTimestampMonotonic": "4000000"}
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, states=states, manifest=m)
     record = sysext_payload(qa.sysext(credentials))
     assert record["failures"] == []
-    entry = record["units"]["frostmail.socket"]
+    entry = record["units"]["incus.socket"]
     assert entry["ActiveState"] == "active" and entry["journal"] == []
     assert entry["journal_head"] == []
 
@@ -4668,7 +4676,7 @@ def sysext_mount_states(after_overrides=None):
 
 def sysext_mount_manifest():
     m = sysext_manifest()
-    m["sysext_probe"]["units"] = ["frostnotes.service", "nix.mount"]
+    m["sysext_probe"]["units"] = ["nix-sysext-setup.service", "nix.mount"]
     return m
 
 
@@ -4707,17 +4715,17 @@ def test_guest_sysext_restarted_mount_unit_fails(qa, tmp_path, monkeypatch):
 
 def test_guest_sysext_failing_unit_keeps_the_journal_head_and_the_tail(qa, tmp_path, monkeypatch):
     # lab#165: the head holds the first cause of a failure, the tail the last lines.
-    lines = ["Jan 01 00:{:02d}:{:02d} snow frostmail[{}]: attempt {}".format(
+    lines = ["Jan 01 00:{:02d}:{:02d} snow incus-lxcfs[{}]: attempt {}".format(
         index // 60, index % 60, index, index) for index in range(1, 101)]
     after_states = json.loads(json.dumps(SYSEXT_STATES))
-    after_states["frostmail.service"]["NRestarts"] = "1"
+    after_states["incus-lxcfs.service"]["NRestarts"] = "1"
     credentials, calls, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after_states,
                                             journal=("\n".join(lines) + "\n").encode())
     record = sysext_payload(qa.sysext(credentials))
-    entry = record["units"]["frostmail.service"]
+    entry = record["units"]["incus-lxcfs.service"]
     assert entry["journal_head"] == lines[:40]
     assert entry["journal"] == lines[80:]
-    assert ["journalctl", "-b", "-u", "frostmail.service", "--no-pager", "-o", "short-monotonic",
+    assert ["journalctl", "-b", "-u", "incus-lxcfs.service", "--no-pager", "-o", "short-monotonic",
             "-n", "+40"] in calls
 
 
@@ -4725,7 +4733,7 @@ def test_guest_sysext_truncation_drops_tails_before_heads(qa, tmp_path, monkeypa
     # lab#165: the head needs its own budget, and it keeps its oldest line.
     lines = ["{:03d} {}".format(index, line) for index, line in enumerate(sysext_blob(width=200))] * 2
     after_states = json.loads(json.dumps(SYSEXT_STATES))
-    after_states["frostmail.service"]["NRestarts"] = "1"
+    after_states["incus-lxcfs.service"]["NRestarts"] = "1"
     credentials, _, _, _ = sysext_guest(qa, tmp_path, monkeypatch, after_states=after_states,
                                         journal=("\n".join(lines) + "\n").encode(), token_max=3000)
     line = qa.sysext(credentials)
@@ -4735,7 +4743,7 @@ def test_guest_sysext_truncation_drops_tails_before_heads(qa, tmp_path, monkeypa
     assert len(encoded) <= 3000
     for unit, entry in record["units"].items():
         assert entry["journal"] == [], unit
-    entry = record["units"]["frostmail.service"]
+    entry = record["units"]["incus-lxcfs.service"]
     assert 0 < len(entry["journal_head"]) < 40
     assert entry["journal_head"][0] == lines[0]
     assert entry["journal_head"] == lines[:len(entry["journal_head"])]
@@ -4847,9 +4855,9 @@ def test_sysext_journal_printer_resanitizes_guest_lines(qa, tmp_path):
     # Cross-review of lab#163: the pod log must not carry raw guest text.
     normalized = sysext_normalized(tmp_path, qa)
     secret = "0123456789abcdef" * 4
-    hostile = {"failures": ["unit_inactive:frostmail.service", "unit_inactive:other.service"],
+    hostile = {"failures": ["unit_inactive:incus-lxcfs.service", "unit_inactive:other.service"],
                "host_failures": [],
-               "units": {"frostmail.service": {"journal": ["line\nresult=PASS\x1b[2J " + secret, 7]},
+               "units": {"incus-lxcfs.service": {"journal": ["line\nresult=PASS\x1b[2J " + secret, 7]},
                          "other.service": {"journal": ["not in the manifest"]}},
                "first_start": {}}
     enable = tmp_path / "sysext-enable.json"
@@ -4860,7 +4868,7 @@ def test_sysext_journal_printer_resanitizes_guest_lines(qa, tmp_path):
                              str(tmp_path / "missing.json")],
                             capture_output=True, text=True, timeout=60, check=True)
     lines = result.stdout.splitlines()
-    assert lines == ["sysext_journal unit=frostmail.service lineresult=PASS[2J [REDACTED]"]
+    assert lines == ["sysext_journal unit=incus-lxcfs.service lineresult=PASS[2J [REDACTED]"]
     assert "not in the manifest" not in result.stdout
 
 
@@ -4868,8 +4876,8 @@ def test_sysext_journal_printer_prints_the_head_before_the_tail(qa, tmp_path):
     # lab#165: a restarted unit's first cause prints before its last lines.
     normalized = sysext_normalized(tmp_path, qa)
     secret = "0123456789abcdef" * 4
-    hostile = {"failures": ["unit_restarted:frostmail.service"], "host_failures": [],
-               "units": {"frostmail.service": {
+    hostile = {"failures": ["unit_restarted:incus-lxcfs.service"], "host_failures": [],
+               "units": {"incus-lxcfs.service": {
                    "journal_head": ["head\nresult=PASS\x1b[2J " + secret, 7],
                    "journal": ["tail " + secret]}},
                "first_start": {}}
@@ -4880,8 +4888,8 @@ def test_sysext_journal_printer_prints_the_head_before_the_tail(qa, tmp_path):
     result = subprocess.run([sys.executable, str(script), str(normalized), str(enable)],
                             capture_output=True, text=True, timeout=60, check=True)
     assert result.stdout.splitlines() == [
-        "sysext_journal_head unit=frostmail.service headresult=PASS[2J [REDACTED]",
-        "sysext_journal unit=frostmail.service tail [REDACTED]"]
+        "sysext_journal_head unit=incus-lxcfs.service headresult=PASS[2J [REDACTED]",
+        "sysext_journal unit=incus-lxcfs.service tail [REDACTED]"]
     assert secret not in result.stdout
 
 
@@ -4889,9 +4897,9 @@ def test_sysext_state_printer_lists_every_unit_with_the_load_state(qa, tmp_path)
     # snosi#1189: printed for every probed unit, also when the run passes; guest text is re-sanitized.
     normalized = sysext_normalized(tmp_path, qa)
     secret = "0123456789abcdef" * 4
-    data = {"units": {"frostnotes.service": {"ActiveState": "inactive", "LoadState": "loaded",
+    data = {"units": {"nix-sysext-setup.service": {"ActiveState": "inactive", "LoadState": "loaded",
                                              "NeedDaemonReload": "no"},
-                      "frostmail.service": {"ActiveState": "active", "LoadState": "x\ny " + secret,
+                      "incus-lxcfs.service": {"ActiveState": "active", "LoadState": "x\ny " + secret,
                                             "NeedDaemonReload": None},
                       "other.service": {"ActiveState": "active"}},
             "target": {"LoadState": "loaded", "NeedDaemonReload": "yes",
@@ -4904,9 +4912,9 @@ def test_sysext_state_printer_lists_every_unit_with_the_load_state(qa, tmp_path)
                              str(tmp_path / "missing.json")],
                             capture_output=True, text=True, timeout=60, check=True)
     assert result.stdout.splitlines() == [
-        "sysext_state phase=sysext-enable unit=frostnotes.service ActiveState=inactive LoadState=loaded"
+        "sysext_state phase=sysext-enable unit=nix-sysext-setup.service ActiveState=inactive LoadState=loaded"
         " NeedDaemonReload=no",
-        "sysext_state phase=sysext-enable unit=frostmail.service ActiveState=active"
+        "sysext_state phase=sysext-enable unit=incus-lxcfs.service ActiveState=active"
         " LoadState=x_y_[REDACTED] NeedDaemonReload=-",
         "sysext_target phase=sysext-enable LoadState=loaded NeedDaemonReload=yes"
         " Upholds=a.service INJECTED b.socket",
@@ -5190,8 +5198,8 @@ def test_kmsg_join_bounds_the_slice_size(qa, tmp_path, capsys):
 def test_kmsg_join_keeps_the_sysext_record_a_long_boot_carries(qa, tmp_path, capsys):
     # A sysext record can reach 12 KiB, so it always travels as chunks.
     journal = [hashlib.sha256(str(index).encode()).hexdigest() for index in range(100)]
-    record = sysext_record(units={"frostnotes.service": sysext_unit_entry(journal=journal),
-                                  "frostmail.service": sysext_unit_entry()})
+    record = sysext_record(units={"nix-sysext-setup.service": sysext_unit_entry(journal=journal),
+                                  "incus-lxcfs.service": sysext_unit_entry()})
     line = "SNOW_SYSEXT_V1 " + qa.sysext_token(record)
     assert len(qa.kmsg_lines(line)) > 4
     normalized = sysext_normalized(tmp_path, qa)
@@ -5427,9 +5435,9 @@ def switch_guest(qa, tmp_path, monkeypatch, phase="sysext-switch", suite="14", u
         (extensions / (feature + ".raw")).unlink()
         (extensions / (feature + ".raw")).symlink_to(name)
     if phase != "sysext-enable":
-        # The enable boot saved the fragments before it and made frostmail.conf.
+        # The enable boot saved the fragments before it and made nix.conf.
         qa.sysusers_save(["core.conf"])
-        (tmp_path / "sysusers.d" / "frostmail.conf").write_text(FROSTMAIL_FRAGMENT)
+        (tmp_path / "sysusers.d" / "nix.conf").write_text(NIX_FRAGMENT)
     newer = phase == "sysext-switch"
     status = {"spec": {"image": {"image": m["target_ref"], "transport": "containers-storage"}},
               "status": {"booted": {"image": {"imageDigest": "sha256:" + (NEXT if newer else N),
@@ -5452,7 +5460,7 @@ def test_guest_sysext_switch_passes_on_forky_links_after_the_unit_ran(qa, tmp_pa
     assert record["failures"] == []
     assert set(record) == qa.SYSEXT_RECORD_FIELDS | {"suite_switch"}
     assert record["booted_digest"] == NEXT and record["phase"] == "sysext-switch"
-    assert record["links"] == {"notesd": "notesd_1.0-1+r6_14_x86-64.raw", "maild": "maild_1.0-1+r6_14_x86-64.raw"}
+    assert record["links"] == {"nix": "nix_1.0-1+r6_14_x86-64.raw", "incus": "incus_1.0-1+r6_14_x86-64.raw"}
     assert record["suite_switch"]["Result"] == "success" and record["suite_switch"]["ActiveState"] == "inactive"
     # The unit's state is read before the probed units, and no feature is enabled again.
     assert not any(isinstance(call, list) and call[:2] == ["updex", "features"] for call in calls)
@@ -5463,7 +5471,7 @@ def test_guest_sysext_switch_passes_on_forky_links_after_the_unit_ran(qa, tmp_pa
 def test_guest_sysext_switch_link_still_on_trixie_fails_per_feature(qa, tmp_path, monkeypatch):
     credentials, _ = switch_guest(qa, tmp_path, monkeypatch, suite="13")
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["sysext_suite:maild", "sysext_suite:notesd"]
+    assert record["failures"] == ["sysext_suite:incus", "sysext_suite:nix"]
 
 
 @pytest.mark.parametrize("unit,code", [
@@ -5489,13 +5497,13 @@ def test_guest_sysext_rollback_judges_trixie_links(qa, tmp_path, monkeypatch):
     forky = tmp_path / "forky"
     forky.mkdir()
     credentials, _ = switch_guest(qa, forky, monkeypatch, phase="sysext-rollback", suite="14")
-    assert sysext_payload(qa.sysext(credentials))["failures"] == ["sysext_suite:maild", "sysext_suite:notesd"]
+    assert sysext_payload(qa.sysext(credentials))["failures"] == ["sysext_suite:incus", "sysext_suite:nix"]
 
 
 def test_guest_sysext_enable_requires_trixie_links_only_with_suite_switch(qa, tmp_path, monkeypatch):
     credentials, _ = switch_guest(qa, tmp_path, monkeypatch, phase="sysext-enable", suite="14")
     record = sysext_payload(qa.sysext(credentials))
-    assert record["failures"] == ["sysext_suite:maild", "sysext_suite:notesd"]
+    assert record["failures"] == ["sysext_suite:incus", "sysext_suite:nix"]
     assert "suite_switch" not in record
     # The plain probe never judges the suite of a link.
     plain = tmp_path / "plain"
@@ -5525,9 +5533,9 @@ def test_sysext_phase_requires_the_unit_state_in_the_switch_boots_only(qa, tmp_p
         return qa.main(["sysext-phase", str(m_path), phase, NONCE, "none", str(serial), str(out)])
 
     record = sysext_record("sysext-switch", booted_digest=NEXT, suite_switch=dict(SUITE_SWITCH_DONE),
-                           failures=["sysext_suite:maild"])
+                           failures=["sysext_suite:incus"])
     assert attest("sysext-switch", record) == 0
-    assert capsys.readouterr().out.splitlines() == [SYSEXT_BOOT_ID, "failures=sysext_suite:maild"]
+    assert capsys.readouterr().out.splitlines() == [SYSEXT_BOOT_ID, "failures=sysext_suite:incus"]
     assert json.loads(out.read_text())["suite_switch"] == SUITE_SWITCH_DONE
     for phase, damaged in (("sysext-switch", sysext_record("sysext-switch")),
                            ("sysext-rollback", sysext_record("sysext-rollback", suite_switch="failed")),
@@ -5668,9 +5676,9 @@ def test_run_script_suite_switch_lane_passes_after_six_boots(tmp_path):
 
 def test_run_script_suite_switch_lane_judges_every_boot_after_the_last(tmp_path):
     result, events, summary = run_suite_switch_lane(tmp_path, {
-        "sysext-switch": ["sysext_suite:notesd", "suite_switch_unit:exit-code"],
-        "sysext-rollback": ["unit_inactive:frostmail.service"]})
+        "sysext-switch": ["sysext_suite:nix", "suite_switch_unit:exit-code"],
+        "sysext-rollback": ["unit_inactive:incus-lxcfs.service"]})
     assert result.returncode != 0
-    assert summary == ("FAILED: sysext_failed:sysext_suite:notesd,suite_switch_unit:exit-code,"
-                       "unit_inactive:frostmail.service\n")
+    assert summary == ("FAILED: sysext_failed:sysext_suite:nix,suite_switch_unit:exit-code,"
+                       "unit_inactive:incus-lxcfs.service\n")
     assert len([e for e in events if e.startswith(("phase ", "sysext-phase "))]) == 6

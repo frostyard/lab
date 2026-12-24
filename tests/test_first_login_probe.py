@@ -119,7 +119,7 @@ def test_first_login_waits_must_fit_both_phase_budgets(qa):
 
 def test_first_login_probe_and_sysext_probe_never_travel_together(qa):
     m = login_manifest()
-    m["sysext_probe"] = {"features": ["notesd"], "units": ["frostmail.service"], "first_start": []}
+    m["sysext_probe"] = {"features": ["incus"], "units": ["incus.socket"], "first_start": []}
     with pytest.raises(qa.GateError, match="^manifest_fields$"):
         qa.normalize(m)
     # The field set is the only accepted one: no other extra key passes either.
