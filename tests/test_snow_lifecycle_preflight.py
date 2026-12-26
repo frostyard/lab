@@ -108,7 +108,8 @@ def test_checks_version_rule_names_every_qa_py_distinct_probe():
 @pytest.mark.parametrize("assembly, ok", [
     ("bootc-1.17.3-storage-digest-v1", True),
     ("bootc-1.17.4-storage-digest-v1", True),
-    ("bootc-1.17.5-storage-digest-v1", False),
+    ("bootc-1.17.5-storage-digest-v1", True),
+    ("bootc-1.17.6-storage-digest-v1", False),
     ("bootc-1.17.4-storage-digest-v2", False),
     ("bootc-1.17.4-storage-digest-v1-forky", False),
     (None, False),

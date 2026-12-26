@@ -50,6 +50,8 @@ mounted = [v for v in spec["volumes"] if v["name"] == volume]
 assert len(mounted) == 1 and mounted[0]["configMap"]["name"] == scripts["metadata"]["name"]
 spec["volumes"] = [v for v in spec["volumes"] if v["name"] != volume]
 (entry,) = [t for t in spec["templates"] if t["name"] == spec["entrypoint"]]
+# Only the manual entrypoint belongs in a dev submit; no published upgrade hooks.
+spec["templates"] = [entry]
 mounts = entry["container"]["volumeMounts"]
 (mount,) = [m for m in mounts if m["name"] == volume]
 entry["container"]["volumeMounts"] = [m for m in mounts if m["name"] != volume]

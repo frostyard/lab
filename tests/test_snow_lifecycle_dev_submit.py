@@ -151,6 +151,8 @@ def test_print_renders_the_template_spec_with_script_artifacts(tmp_path):
     assert volume["configMap"]["name"] == configmap["metadata"]["name"]
     expected["volumes"] = [v for v in expected["volumes"] if v["name"] != SCRIPTS_VOLUME]
     expected_entry = entry_template(expected)
+    expected["templates"] = [expected_entry]  # no scheduled or proof entrypoints
+    del expected["arguments"]
     removed = next(
         m for m in expected_entry["container"]["volumeMounts"] if m["name"] == SCRIPTS_VOLUME
     )

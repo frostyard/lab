@@ -1,0 +1,29 @@
+apiVersion: argoproj.io/v1alpha1
+kind: WorkflowTemplate
+metadata:
+  name: observe-snow-latest-upgrade
+  namespace: argo
+spec:
+  serviceAccountName: argo
+  entrypoint: observe
+  activeDeadlineSeconds: 300
+  ttlStrategy:
+    secondsAfterCompletion: 3600
+    secondsAfterSuccess: 3600
+  volumes:
+    - name: observer
+      configMap:
+        name: snow-bootc-lifecycle-scripts
+        items:
+          - key: snow-upgrade.py
+            path: snow-upgrade.py
+  templates:
+    - name: observe
+      container:
+        image: docker.io/library/python:3.13-slim-trixie
+        command: [python3, /opt/observer/snow-upgrade.py, reconcile]
+        resources:
+          requests: {cpu: 100m, memory: 128Mi}
+          limits: {cpu: 500m, memory: 256Mi}
+        volumeMounts:
+          - {name: observer, mountPath: /opt/observer, readOnly: true}

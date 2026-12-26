@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -80,11 +81,33 @@ def check(path: Path, max_age: timedelta, now: datetime) -> tuple[bool, str]:
     )
 
 
+def alert_upgrades(path: Path, now: datetime) -> int:
+    """Fail the scheduled job on recent, explicit lifecycle FAIL evidence."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    failed = False
+    for row in data.get("snowUpgrades", []):
+        if not isinstance(row, dict) or row.get("answer") != "FAIL":
+            continue
+        finished = parse_time(row.get("finished"))
+        old, new, step, reason = (row.get(field) for field in ("fromDigest", "toDigest", "step", "reason"))
+        if (finished is None or not timedelta(0) <= now - finished < timedelta(hours=2)
+                or not all(isinstance(i, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in (old, new))
+                or old == new or not all(isinstance(i, str) and re.fullmatch(r"[a-z0-9_:-]{1,64}", i)
+                                        for i in (step, reason))):
+            continue
+        print(f"Snow upgrade FAIL at {step}: {reason} ({old} → {new})", file=sys.stderr)
+        failed = True
+    return int(failed)
+
+
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("runs_json", type=Path)
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
+    parser.add_argument("--snow-upgrade-alerts", action="store_true")
     args = parser.parse_args(argv)
+    if args.snow_upgrade_alerts:
+        return alert_upgrades(args.runs_json, now or datetime.now(timezone.utc))
     if args.max_age_hours <= 0:
         parser.error("--max-age-hours must be greater than 0")
     ok, message = check(

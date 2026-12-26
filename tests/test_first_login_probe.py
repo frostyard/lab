@@ -793,10 +793,12 @@ def test_run_script_injects_the_setup_unit_only_in_login_1():
 def test_run_script_keeps_the_other_phases_credentials_unchanged():
     _ = scripts()
     loop = snow.phase_loop(run_script())
-    # The five-boot and sysext boots keep exactly today's drop-in and credentials.
+    # The five-boot and sysext boots keep the guest unit and drop-in; the
+    # guest program is its own compressed credential to fit the SMBIOS table.
     assert "gd=$(printf '[Unit]\\nWants=snow-guest.service' | base64 -w0) || fail unit_encoding" in loop
     assert "systemd.unit-dropin.multi-user.target=$gd" in loop
     assert ("systemd.extra-unit.snow-guest.service=$gb -smbios type=11,value="
+            "io.systemd.credential.binary:snow-qa.z=$qa_b64 -smbios type=11,value="
             "io.systemd.credential.binary:systemd.unit-dropin.multi-user.target=$gd") in loop
     # login-1 alone gets the wider drop-in.
     assert "gd=$(printf '[Unit]\\nWants=snow-guest.service snow-login-setup.service'" in loop
@@ -1234,9 +1236,8 @@ def guest_unit_length(tmp_path, phase):
 
 @pytest.mark.parametrize("phase", ["login-1", "installed-n", "problems", "problems-reboot"])
 def test_guest_unit_stays_under_the_smbios_bound(tmp_path, phase):
-    # The guest unit holds the base64 of qa.z, which is itself base64, and the
-    # SMBIOS credential is bounded at 64 KiB; dev-snow-bootc-lifecycle-9hvgj
-    # failed unit_size at 60980 characters before the payload was stripped.
+    # The guest unit and compressed qa.z travel separately to avoid nesting
+    # base64 encodings. Both still count against the table's total bound.
     gb = guest_unit_length(tmp_path, phase)
     assert gb < 60000, gb
     assert gb <= 54000, gb

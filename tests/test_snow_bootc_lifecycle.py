@@ -590,7 +590,7 @@ def test_preflight_accepts_1_17_1_and_1_17_3_assemblies_and_records_both(qa, tmp
 
 
 @pytest.mark.parametrize("which", ["assembly_n", "assembly_n_plus_1"])
-@pytest.mark.parametrize("assembly", ["bootc-1.17.2-storage-digest-v1", "bootc-1.17.5-storage-digest-v1",
+@pytest.mark.parametrize("assembly", ["bootc-1.17.2-storage-digest-v1", "bootc-1.17.6-storage-digest-v1",
                                       "bootc-1.17.3-storage-digest-v2", "bootc-1.16.8-storage-digest-v2",
                                       "bootc-1.17.1-storage-digest", "bootc-1.16.8-storage-digest-v1-extra"])
 def test_preflight_rejects_an_unlisted_assembly_label(qa, tmp_path, monkeypatch, which, assembly):
@@ -1348,9 +1348,16 @@ def guest_payload(tmp_path):
     command = next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart="))
     expanded = re.sub(r"%(%|s)", lambda m: "%" if m[1] == "%" else "/bin/bash", command)
     payload = shlex.split(expanded)[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
+    write_qa_credential(tmp_path, values["qa_b64"])
     return payload
+
+
+def write_qa_credential(tmp_path, b64):
+    credential = tmp_path / "run/credentials/@system/snow-qa.z"
+    credential.parent.mkdir(parents=True)
+    credential.write_bytes(base64.b64decode(b64))
 
 
 @pytest.mark.parametrize("guest_rc", [0, 1])
@@ -1414,11 +1421,12 @@ def test_run_unit_survives_systemd_specifiers_and_delivers_guest_credentials(tmp
     argv = shlex.split(expanded)
     assert argv[:2] == ["/bin/bash", "-ec"]
     payload = argv[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
     payload = payload.replace("python3 " + str(tmp_path / "opt/snow-qa/qa.py") + " guest " +
                               str(tmp_path / "run/snow-credentials") + " || true; systemctl --no-block poweroff", ":")
     assert "systemctl" not in payload   # never power off the test host
+    write_qa_credential(tmp_path, values["qa_b64"])
     assert subprocess.run(["bash", "-e", "-c", payload], capture_output=True, check=True).returncode == 0
     assert (tmp_path / "opt/snow-qa/qa.py").read_bytes() == b"test payload"
     for key, expected in (("phase", values["phase"]), ("nonce", values["nonce"]),
@@ -1433,7 +1441,7 @@ def test_guest_unit_records_uptime_before_bootstrap(tmp_path):
     assert assignment
     values = dict(phase="stage", nonce=NONCE, n=f"{REPO}@sha256:{N}",
                   next=f"{REPO}@sha256:{NEXT}", target=f"{REPO}:qa-controlled",
-                  qa_b64="not-base64", manifest_b64="e30=")
+                  manifest_b64="e30=")
     unit = subprocess.run(["bash", "-c", assignment.group().rsplit("  gb=", 1)[0] +
                            '\nprintf "%s" "$guestunit"'], env={**os.environ, **values},
                           capture_output=True, check=True, text=True).stdout
@@ -1442,7 +1450,7 @@ def test_guest_unit_records_uptime_before_bootstrap(tmp_path):
     assert not re.search(r"%(?![%s])|%(?:$)", command)
     expanded = re.sub(r"%(%|s)", lambda m: "%" if m[1] == "%" else "/bin/bash", command)
     payload = shlex.split(expanded)[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
     uptime = tmp_path / "uptime"
     uptime.write_text("1234.56 789.00\n")
@@ -2708,7 +2716,7 @@ def test_guest_shell_requires_credentials_without_echoing_inputs(tmp_path):
     scripts = source_data()
     assert set(scripts) == {"guest.sh", "intake-lab.py", "intake-setup.sh", "login-setup.sh",
                             "problem-report-v1.json", "problems.py", "qa.py", "report-guest.py",
-                            "report.py", "run.sh"}
+                            "report.py", "run.sh", "snow-upgrade.py", "cleanup-upgrade.py"}
     guest = tmp_path / "guest.sh"
     guest.write_text(scripts["guest.sh"])
     no_creds = subprocess.run(["sh", str(guest)], capture_output=True, env={"PATH": "/usr/bin"}, check=False)
@@ -2934,13 +2942,14 @@ def test_manual_template_contract():
     assert "schedule" not in str(spec) and "cron" not in str(spec).lower()
     entry = next(t for t in spec["templates"] if t["name"] == spec["entrypoint"])
     assert entry["inputs"]["parameters"] == [
-        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"}]
+        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"},
+        {"name": "upgrade-mode", "value": "manual"}]
     assert entry["synchronization"]["semaphores"][0]["configMapKeyRef"]["key"] == "snosi-vm-qa"
     outputs = entry["outputs"]["parameters"]
     assert {o["valueFrom"]["path"] for o in outputs} == {
         "/tmp/results/result-summary.txt", "/tmp/results/checks.txt", "/tmp/results/fsverity.txt",
         "/tmp/results/first-login.txt", "/tmp/results/cmdline.txt", "/tmp/results/problems.txt",
-        "/tmp/results/report.txt"}
+        "/tmp/results/report.txt", "/tmp/results/upgrade-step.txt", "/tmp/results/upgrade-pair.txt"}
     container = entry["container"]
     assert container["command"] == ["/bin/bash", "/opt/snow-qa/run.sh"]
     assert {v["name"] for v in container["volumeMounts"]} == {"scripts", "incus-bin", "incus-sock", "incus-pools", "iso-cache", "evidence", "results"}
@@ -2956,7 +2965,8 @@ def test_manual_lane_docs_match_runner_manifest_and_template(qa):
     template = yaml.safe_load(template_path.read_text())
     entry = next(t for t in template["spec"]["templates"] if t["name"] == template["spec"]["entrypoint"])
     assert entry["inputs"]["parameters"] == [
-        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"}]
+        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"},
+        {"name": "upgrade-mode", "value": "manual"}]
     quality = (root / "docs/quality.md").read_text()
     section = (root / "docs/specs/bootc-lifecycle-lane.md").read_text()
     quality_section = quality.split("## Manual Snow bootc lifecycle evidence", 1)[1].split("\n## ", 1)[0]

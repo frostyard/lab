@@ -15,7 +15,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 # Argo keeps failed workflows 30 days and successful ones 7 (see
@@ -254,20 +254,152 @@ def rollup(runs: list[dict]) -> list[dict]:
     return sorted(lanes.values(), key=lambda item: (item["kind"], item["label"]))
 
 
+UPGRADE_PHASES = ("installed-n", "stage", "boot-n-plus-1", "rollback", "boot-n")
+UPGRADE_STEPS = ("prepare", "install", *UPGRADE_PHASES)
+UPGRADE_FAILURES = {
+    "guest_action_failed", "rollback_updater", "rollback_hold", "booted_image", "staged_image",
+    "rollback_image", "stage_outcome", "fsverity_errors",
+    "preflight_mismatch:oci_assembly", "preflight_mismatch:oci_capability",
+}
+UPGRADE_NO_ANSWERS = {
+    "waiting", "superseded", "queue timeout", "nothing to compare with", "registry-unavailable",
+    "already tested or attempted", "result pending",
+}
+
+
+def utc(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def elapsed(start: object, end: object) -> int | None:
+    a, b = utc(start), utc(end)
+    return int((b - a).total_seconds()) if a and b and a <= b else None
+
+
+def upgrade_report(record: dict, workflow: dict | None, now: datetime):
+    """Only export a fixed vocabulary; no manifest, unrelated outputs or diagnostics."""
+    old, new = record.get("from"), record.get("to")
+    if any(d is not None and (not isinstance(d, str) or not DIGEST.fullmatch(d)) for d in (old, new)):
+        return None
+    if old is not None and old == new:
+        return None
+    observed, started = record.get("observed"), record.get("started")
+    if not utc(observed):
+        return None
+    status = (workflow or {}).get("status") or {}
+    finished = status.get("finishedAt")
+    result, step, reason = "NO ANSWER", None, record.get("reason")
+    if reason not in UPGRADE_NO_ANSWERS:
+        reason = "missing result"
+    if reason == "waiting" and now - utc(observed) >= timedelta(hours=18):
+        reason = "queue timeout"
+    if reason == "result pending" and not workflow:
+        reason = "missing workflow"
+    if workflow and old and new:
+        # Exact main runner node only, never the wrapper/exit handler's result.
+        nodes = [n for n in (status.get("nodes") or {}).values() if n.get("templateName") == "run"
+                 and n.get("type") == "Pod"]
+        reason = "missing result" if utc(finished) else "result pending"
+        if len(nodes) == 1:
+            node = nodes[0]
+            summary = output_param(node, "result") or ""
+            run_step = output_param(node, "upgrade-step")
+            matching_pair = output_param(node, "upgrade-pair") == f"{old} {new}"
+            phases = tuple(re.findall(r"(?m)^phase=([a-z0-9+-]+) boot_id=", output_param(node, "checks") or ""))
+            if (matching_pair and utc(finished) and status.get("phase") == "Succeeded" and node.get("phase") == "Succeeded"
+                    and summary == "PASS: verified_rollback_hold" and phases == UPGRADE_PHASES):
+                result, reason = "PASS", None
+            elif summary.startswith("FAILED: ") and node.get("phase") == "Failed" and utc(finished):
+                code = summary.removeprefix("FAILED: ").split(";", 1)[0]
+                if matching_pair and run_step in UPGRADE_STEPS and code in UPGRADE_FAILURES:
+                    result, reason, step = "FAIL", code, run_step
+                elif code == "interrupted":
+                    reason = "interrupted"
+            elif summary.startswith("BLOCKED: "):
+                code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
+                reason = code if code in ("manifest_unavailable", "packages_unavailable", "nothing_waiting",
+                                          "rollback_timeout") else "proof unavailable"
+            elif summary == "PASS: verified_rollback_hold" and status.get("phase") in ("Failed", "Error"):
+                reason = "workflow did not confirm cleanup"
+        messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]
+        if result == "NO ANSWER" and (
+            status.get("phase") in ("Failed", "Error") and any("deadline" in m.lower() for m in messages)
+            or not utc(finished) and now - utc(observed) >= timedelta(hours=36)
+        ):
+            reason = "run timeout"
+    return {
+        "fromDigest": old, "toDigest": new,
+        "workflow": workflow["metadata"]["name"] if workflow else None,
+        "observed": observed, "started": started if utc(started) else None,
+        "finished": finished if utc(finished) else None,
+        "queueSeconds": elapsed(observed, started), "runSeconds": elapsed(started, finished),
+        "answer": result, "step": step, "reason": reason,
+    }
+
+
+def upgrade_reports(raw_state: str, workflows: list[dict], now: datetime) -> list[dict]:
+    workers, proofs = {}, []
+    for w in workflows:
+        meta, spec = w.get("metadata", {}), w.get("spec", {})
+        name = meta.get("name") or ""
+        trigger = (meta.get("labels") or {}).get("snosi.io/trigger")
+        if spec.get("workflowTemplateRef") != {"name": "run-snow-bootc-lifecycle"}:
+            continue
+        if trigger == "snow-upgrade-worker" and spec.get("entrypoint") == "observed" and re.fullmatch(r"sup-[a-f0-9]{32}", name):
+            workers[name] = w
+        if trigger == "snow-upgrade-proof" and spec.get("entrypoint") == "proof" and re.fullmatch(r"sup-proof-[a-z0-9]{1,20}", name):
+            params = {p["name"]: p.get("value") for p in (spec.get("arguments") or {}).get("parameters", [])}
+            try:
+                manifest = json.loads(params.get("manifest-json") or "null")
+            except ValueError:
+                continue
+            if not isinstance(manifest, dict) or manifest.get("rollback_hold") is not True or manifest.get("product") != "snow":
+                continue
+            prefix = "ghcr.io/frostyard/snow@"
+            a, b = manifest.get("image_n"), manifest.get("image_n_plus_1")
+            if all(isinstance(i, str) and i.startswith(prefix) for i in (a, b)):
+                nodes = [n for n in (w.get("status", {}).get("nodes") or {}).values()
+                         if n.get("templateName") == "run" and n.get("type") == "Pod"]
+                proofs.append(upgrade_report({"from": a.removeprefix(prefix), "to": b.removeprefix(prefix),
+                                             "observed": meta.get("creationTimestamp"),
+                                             "started": nodes[0].get("startedAt") if len(nodes) == 1 else None}, w, now))
+    config = json.loads(raw_state) if raw_state.strip() else {}
+    state = json.loads(config.get("data", {}).get("queue", "{}"))
+    reports = [upgrade_report(r, workers.get(r.get("workflow")), now) for r in state.get("records", [])]
+    return sorted((r for r in reports + proofs if r), key=lambda r: r["observed"], reverse=True)[:MAX_RUNS]
+
+
 def main() -> int:
     out_path = Path(sys.argv[1] if len(sys.argv) > 1 else "site/src/data/runs.json")
 
     raw = json.loads(kubectl("get", "workflows", "-n", "argo", "-o", "json"))
-    runs = [summarize(w) for w in raw.get("items", []) if not dev_run(w)]
+    workflows = [w for w in raw.get("items", []) if not dev_run(w)]
+    runs = [summarize(w) for w in workflows if (w.get("metadata", {}).get("labels") or {}).get("snosi.io/trigger")
+            not in ("snow-upgrade-worker", "snow-upgrade-proof")
+            and w.get("spec", {}).get("workflowTemplateRef") != {"name": "observe-snow-latest-upgrade"}]
+    now = datetime.now(timezone.utc)
+    try:
+        state = kubectl("get", "configmap", "snow-latest-upgrade-state", "-n", "argo", "--ignore-not-found", "-o", "json")
+        upgrades = upgrade_reports(state, workflows, now)
+    except (RuntimeError, subprocess.TimeoutExpired, ValueError, TypeError, AttributeError, KeyError):
+        # Publishing normal smoke evidence does not depend on upgrade state.
+        print("Snow upgrade report unavailable", file=sys.stderr)
+        upgrades = [{"answer": "NO ANSWER", "reason": "upgrade report unavailable"}]
     # Newest first; runs without a start time sort last rather than crashing.
     runs.sort(key=lambda r: r["started"] or "", reverse=True)
     runs = runs[:MAX_RUNS]
     lanes = rollup(runs)
 
     payload = {
-        "generated": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "lanes": lanes,
         "runs": runs,
+        "snowUpgrades": upgrades,
     }
 
     out_path.parent.mkdir(parents=True, exist_ok=True)

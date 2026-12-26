@@ -11,7 +11,7 @@ WorkflowTemplate. The lane's run plans and
 
 [`run-snow-bootc-lifecycle`](../../argo/workflow-templates/run-snow-bootc-lifecycle.yaml)
 is an advisory WorkflowTemplate for the Snow, Floe, Snowfield and Sundog bootc images; it is
-not scheduled, not a release gate. The manifest field `product` (`snow`,
+not scheduled in manual mode and is not a release gate. The manifest field `product` (`snow`,
 `floe`, `snowfield` or `sundog`) selects the image
 ([ADR-0012](../adr/0012-lifecycle-lane-product-comes-from-the-hashed-manifest.md));
 the template has no separate product parameter, so the product is bound to
@@ -131,7 +131,8 @@ and its hash, verifies signed OCI images with the pinned cosign key and checks
 version/tag mapping. Each image must carry one of the listed bootc
 secure-assembly labels, `bootc-1.16.8-storage-digest-v1`,
 `bootc-1.17.1-storage-digest-v1`, `bootc-1.17.3-storage-digest-v1`, or
-`bootc-1.17.4-storage-digest-v1` (forky test images), and
+`bootc-1.17.4-storage-digest-v1` (forky test images), or
+`bootc-1.17.5-storage-digest-v1`, and
 preflight records the observed label for N and N+1, so an N to N+1 run may cross a bootc version. The disposable
 installer VM then checks the Firn hash and narrow Firn v2 recipe validation
 before install (validator only, not full installed compatibility). Installed
@@ -418,6 +419,77 @@ For the firn install lane the same rule applies with
 `run-firn-install-tests` templates inline, and takes the cell's input
 parameters (`iso-url`, `iso-sha256`, `image-digest` are required). `--print`
 only renders.
+
+## Scheduled Snow upgrade after `latest` moves
+
+Rationale: [ADR-0024](../adr/0024-check-snow-upgrades-after-observing-latest.md).
+
+The [Snow upgrade observer](../../manifests/snow-latest-upgrade.yaml) reads the
+existing `image-poll-snow-latest` registry-fetch outputs every 15 minutes. It
+never reads or writes the smoke checkpoint and does not look at the smoke
+verdict. The first observation (also after state loss) has nothing to compare
+with. Later pairs are the previous and newest observed digests, not the
+previous smoke PASS and not a history of every image publication. A failed
+registry fetch does not overwrite the last observed digest.
+
+The observer and worker share runtime ConfigMap `snow-latest-upgrade-state`
+in `argo`. The observer uses the existing `argo` service account to list
+workflows, get/create/patch the state and submit only the fixed lifecycle
+template. Only the newest pair waits. The worker takes that pair *after* it has
+acquired the existing `snosi-vm-qa` slot; a compare-and-swap records the claim
+and candidate digest before a VM can start. A newer poll cannot cancel a claim
+or a VM. A claim is not retried for the same candidate, even if its result is
+missing. Keep the ConfigMap across upgrades and restores: its digest ledger
+is independent of Workflow retention and stops accepting work if it fills.
+A pair that waits 18 hours expires without a VM.
+
+The automatic manifest uses the two digest-pinned images, their immutable
+trixie tags and a versioned ISO from the signed index. The lookup selects
+inputs; the existing signed ISO, key, image and tag checks still run before
+VM creation. The mode adds a Snow-only manifest key `"rollback_hold": true`.
+It requires the immutable N+1 target and excludes the optional probe modes.
+In the rollback boot the guest queues the rollback, checks both deployments,
+runs the shipped updater, and requires `rollbackQueued` and no staged update
+both before and after that attempt. The next boot still has to attest N and
+show no staged update or further queued rollback. Guest commands, including the updater, use local time
+budgets. No part of this path writes to the registry.
+
+Automatic and proof runs force VM retention off. The runner tears down the VM;
+a separate finalizer retries and confirms absence using the exact instance name
+and the workflow UID recorded at creation. If Incus is unreachable or the
+workflow is force-terminated, check the finalizer and inspect the reported
+instance before removing it. Suspend `snow-latest-upgrade` in Git to stop new
+observations and submissions without terminating a running VM. Leave the smoke
+poll running.
+
+In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
+and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`
+with a specific step, or `NO ANSWER` with a reason. A normal smoke result, a
+missing guest record, a timeout, and an Argo workflow phase alone cannot pass
+the upgrade. The existing scheduled Pages freshness job is red for a confirmed
+FAIL finished in the preceding two hours; manual or push Pages runs do not
+alert on it and Pages deployment does not depend on freshness.
+
+### Maintainer-only deliberate failure after merge
+
+Prepare a signed Snow candidate that still boots but whose
+`/usr/libexec/bootc-update-stage` returns nonzero. Publish it under its immutable
+version tag only, with no `latest`, `forky` or other user-followed alias. Use a
+reviewed public `MANIFEST_FILE` as above with a working N, that candidate's
+exact digest and immutable target, and `"rollback_hold": true`. Submit once
+with the approved lab operator context:
+
+```sh
+test -s "${MANIFEST_FILE:?set MANIFEST_FILE}" &&
+  argo submit --namespace argo --from workflowtemplate/run-snow-bootc-lifecycle \
+    --entrypoint proof --name sup-proof-rollback --labels snosi.io/trigger=snow-upgrade-proof \
+    -p "manifest-json=$(<"$MANIFEST_FILE")"
+```
+
+The proof should reach the rollback challenge, report `FAIL` at `rollback`,
+remove the VM and make the next scheduled freshness job red. A failure before
+that point does not prove the intended challenge. No live outcome is implied
+by the offline tests.
 
 ## References
 
