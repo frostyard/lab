@@ -1,7 +1,8 @@
 # 0011 — Roster product polls and qualify their QA evidence by digest and freshness
 
 - **Status:** Accepted (roster amended by
-  [0022](0022-forky-stream-polls-join-the-product-roster.md))
+  [0022](0022-forky-stream-polls-join-the-product-roster.md);
+  `failed` and `unknown` outcome rules amended by [0023](0023-require-scenario-evidence-for-container-qa.md))
 - **Date:** 2026-10-23
 
 ## Context

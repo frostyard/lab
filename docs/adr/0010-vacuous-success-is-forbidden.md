@@ -1,6 +1,6 @@
 # 0010 — Vacuous success is forbidden: green must mean work was done
 
-- **Status:** Accepted
+- **Status:** Accepted (container runner guard added by [0023](0023-require-scenario-evidence-for-container-qa.md))
 - **Date:** 2026-08-12
 
 ## Context

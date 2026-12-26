@@ -23,8 +23,8 @@ Docs are split by the question they answer
 - [0007 — Cross-workflow concurrency is bounded only by template-level semaphores](adr/0007-cross-workflow-concurrency-via-template-semaphores.md) (semaphore holders superseded in part: [0020](adr/0020-retire-the-native-ab-and-live-iso-vm-lanes.md))
 - [0008 — Host media cache with origin-fingerprint sidecars](adr/0008-media-cache-with-fingerprint-sidecars.md) (`-latest` fingerprint and native variants superseded in part: [0020](adr/0020-retire-the-native-ab-and-live-iso-vm-lanes.md))
 - [0009 — No artifact store: the workflow log is the surface, host disk the fallback](adr/0009-no-artifact-store-logs-are-the-surface.md)
-- [0010 — Vacuous success is forbidden: green must mean work was done](adr/0010-vacuous-success-is-forbidden.md)
-- [0011 — Roster product polls and qualify their QA evidence by digest and freshness](adr/0011-product-poll-qa-evidence-is-rostered-and-fresh.md) (product-only refinement to 0003/0004; roster amended by [0022](adr/0022-forky-stream-polls-join-the-product-roster.md))
+- [0010 — Vacuous success is forbidden: green must mean work was done](adr/0010-vacuous-success-is-forbidden.md) (container runner guard: [0023](adr/0023-require-scenario-evidence-for-container-qa.md))
+- [0011 — Roster product polls and qualify their QA evidence by digest and freshness](adr/0011-product-poll-qa-evidence-is-rostered-and-fresh.md) (product-only refinement to 0003/0004; roster amended by [0022](adr/0022-forky-stream-polls-join-the-product-roster.md); failure evidence amended by [0023](adr/0023-require-scenario-evidence-for-container-qa.md))
 - [0012 — The lifecycle lane takes its product from the hashed manifest](adr/0012-lifecycle-lane-product-comes-from-the-hashed-manifest.md)
 - [0013 — Firn lane markers also travel through the kernel log](adr/0013-firn-lane-markers-also-travel-through-the-kernel-log.md) (amends 0005)
 - [0014 — Lifecycle lane records also travel through the kernel log](adr/0014-lifecycle-lane-records-also-travel-through-the-kernel-log.md) (amends 0005)
@@ -36,6 +36,7 @@ Docs are split by the question they answer
 - [0020 — Retire the native A/B and live-ISO VM lanes](adr/0020-retire-the-native-ab-and-live-iso-vm-lanes.md) (supersedes parts of 0007, 0008)
 - [0021 — Run data publishes to the `data/runs` branch, not to `main`](adr/0021-run-data-publishes-to-the-data-runs-branch.md) (supersedes decision 4 of 0004)
 - [0022 — The `:forky` stream polls join the product roster](adr/0022-forky-stream-polls-join-the-product-roster.md) (amends the roster of 0011)
+- [0023 — Require scenario evidence for container QA](adr/0023-require-scenario-evidence-for-container-qa.md) (adds an enforcement site to 0010 and amends the outcome rules of 0011)
 
 Org-wide decisions binding this repo: [org-adrs.md](org-adrs.md).
 

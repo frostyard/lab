@@ -328,9 +328,15 @@ spec:
         with open("/tmp/results/result-summary.txt", "w", encoding="utf-8") as fh:
             fh.write(summary)
         print(summary)
+
+        # Behave can exit 0 when every scenario is skipped. Keep the summary
+        # for triage but fail QA so the poller does not store an untested digest.
+        if counts["passed"] + counts["failed"] == 0:
+            raise SystemExit("No scenarios passed or failed")
         PY
         else
-          printf 'Execution failed before any scenario ran' >/tmp/results/result-summary.txt
+          echo 'Execution failed before any scenario ran' | tee /tmp/results/result-summary.txt >&2
+          exit 1
         fi
 
         exit "${BEHAVE_RC}"

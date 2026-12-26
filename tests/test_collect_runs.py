@@ -76,6 +76,10 @@ def make_workflow(
         ("image-poll-snow-latest-8", "Failed", "Execution failed before any scenario ran", "image-poll-snow-latest", "unknown"),
         ("image-poll-floe-latest-9", "Succeeded", "6 skipped", "image-poll-floe-latest", "unknown"),
         ("image-poll-snow-latest-10", "Succeeded", "19 passed, 1 failed", "image-poll-snow-latest", "unknown"),
+        ("image-poll-snow-latest-11", "Failed", "2 skipped", "image-poll-snow-latest", "unknown"),
+        ("image-poll-floe-latest-12", "Failed", "27 skipped", "image-poll-floe-latest", "unknown"),
+        ("image-poll-snowfield-latest-13", "Failed", "1 passed, 2 skipped", "image-poll-snowfield-latest", "failed"),
+        ("image-poll-sundog-latest-14", "Failed", "1 failed, 2 skipped", "image-poll-sundog-latest", "failed"),
     ],
 )
 def test_product_poll_qa_requires_scenario_evidence_and_phase(name, phase, result, lane_key, outcome):
