@@ -169,7 +169,7 @@ def test_manifest_uses_exact_digests_and_version_tag(observer, qa, monkeypatch):
                                            ("pre-fix", "rollback_hold"), ("no-op", "rollback_hold"),
                                            ("network", "updater_network"), ("registry", "updater_registry"),
                                            ("signature", "rollback_updater"), ("stale", "rollback_updater"),
-                                           ("timeout", "guest_action_timeout")])
+                                           ("timeout", "updater_timeout"), ("timeout-with-report", "updater_network")])
 def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp_path, monkeypatch, fault, reason):
     m = manifest()
     m["target_ref"] = m["version_tag_n_plus_1"]
@@ -194,7 +194,9 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
         calls.append(args)
         assert args == ["/usr/libexec/bootc-update-stage"]
         assert not receipt.exists(), "the result must come from this invocation"
-        if fault == "timeout":
+        if fault and fault.startswith("timeout"):
+            if fault == "timeout-with-report":
+                receipt.write_text("outcome=failed\nerror_class=network\n")
             return run(["sleep", "5"], **kwargs)
         if fault in ("network", "registry", "signature", "stale"):
             # The shipped stager exits 1 and writes this receipt, not stderr,
@@ -210,7 +212,7 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     monkeypatch.setattr(qa.subprocess, "run", command)
 
     def budget():
-        return 0.05 if fault == "timeout" else 42
+        return 0.05 if fault and fault.startswith("timeout") else 42
 
     if reason:
         with pytest.raises(qa.GateError, match=f"^{reason}$"):
@@ -229,7 +231,9 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     ("boot-n-plus-1", 2, "phase_timeout", "FAIL", "phase_timeout"),
     ("boot-n-plus-1", 2, "booted_digest", "FAIL", "booted_digest"),
     ("stage", 1, "updater", "FAIL", "updater"),
-    ("stage", 1, "guest_action_timeout", "FAIL", "guest_action_timeout"),
+    ("stage", 1, "updater_timeout", "FAIL", "the update did not finish"),
+    ("rollback", 3, "updater_timeout", "FAIL", "the update did not finish"),
+    ("rollback", 3, "rollback_action", "FAIL", "rollback_action"),
     ("stage", 1, "stage_marker", "FAIL", "stage_marker"),
     ("rollback", 3, "phase_timeout", "FAIL", "phase_timeout"),
     ("boot-n", 4, "phase_timeout", "FAIL", "phase_timeout"),

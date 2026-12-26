@@ -94,8 +94,13 @@ def alert_upgrades(path: Path) -> int:
                 or not all(isinstance(i, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in (old, new))):
             continue
         failed = row["answer"] == "FAIL"
-        if failed and not all(isinstance(i, str) and re.fullmatch(r"[a-z0-9_:-]{1,64}", i) for i in (step, reason)):
-            continue
+        if failed:
+            if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", step):
+                continue
+            if reason != "the update did not finish" and (
+                not isinstance(reason, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", reason)
+            ):
+                continue
         verdicts.append((finished, failed, old, new, step, reason))
     if verdicts:
         _, failed, old, new, step, reason = max(verdicts, key=lambda verdict: verdict[:2])

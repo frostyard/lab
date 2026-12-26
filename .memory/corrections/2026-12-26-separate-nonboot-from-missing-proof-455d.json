@@ -1,7 +1,7 @@
 {
   "date": "2026-12-26",
   "scope": "snow-upgrade-lane",
-  "correction": "A later boot failure after an attested baseline needs a step-specific failure verdict. Missing boot evidence alone remains NO ANSWER.",
+  "correction": "After the starting image attests in the same VM, a later report deadline missed while the VM is externally reachable is FAIL at that step. A missing starting report or external loss of the VM or lab is NO ANSWER.",
   "evidence": "Blocking review of 80674c41",
   "promoted_to": ""
 }

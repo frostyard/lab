@@ -273,6 +273,9 @@ data:
     print(m["image_n"].split("@")[1], m["image_n_plus_1"].split("@")[1])
     PY
     fi
+    if [[ "$UPGRADE_MODE" == manual ]] && grep -Fq '"rollback_hold":true' "$WORK/normalized.json"; then
+      fail manifest_invalid:manifest_fields
+    fi
     persist "$WORK/hash" "$EVIDENCE/manifest-sha256.txt" || fail evidence_write
     if ! python3 /opt/snow-qa/qa.py preflight "$WORK/normalized.json" "$WORK/checks.json" > /dev/null 2> "$WORK/preflight-error"; then
       code=$(qa_code "$WORK/preflight-error") || code=unparsed
@@ -313,14 +316,34 @@ data:
     }
     capture_serial() {
       if [[ "${UPGRADE_MODE:-manual}" != manual ]]; then
-        # Keep a bounded tail, dropping a potentially partial first line.
-        local candidate="$WORK/serial-candidate"
-        timeout 30 incus console "$VM" --show-log 2>/dev/null | tail -c 1048577 > "$candidate" || return 1
-        if (( $(wc -c < "$candidate") > 1048576 )); then
-          sed '1d' "$candidate" > "$WORK/serial-full"
-        else
-          mv -f -- "$candidate" "$WORK/serial-full"
-        fi
+        # Keep protocol lines separate so chatter cannot displace a report.
+        timeout 30 incus console "$VM" --show-log 2>/dev/null | python3 - "$WORK" 3<&0 <<'PY' || return 1
+    import os
+    import sys
+    from pathlib import Path
+    work = Path(sys.argv[1])
+    limit = 1048576
+    tail = bytearray()
+    protocol = bytearray()
+    continued = False
+    with os.fdopen(3, "rb") as console:
+        while fragment := console.readline(32768):
+            tail += fragment
+            del tail[:-limit - 1]
+            complete = fragment.endswith(b"\n")
+            if not continued and complete and (b"SNOW_QA_" in fragment or b"SNOW_INSTALL_" in fragment):
+                protocol += fragment
+                if len(protocol) > limit:
+                    del protocol[:protocol.index(b"\n", len(protocol) - limit - 1) + 1]
+            continued = not complete
+    if len(tail) > limit:
+        first_newline = tail.find(b"\n")
+        del tail[:first_newline + 1 if first_newline >= 0 else len(tail)]
+    (work / "serial-candidate").write_bytes(protocol)
+    (work / "serial-diagnostic-candidate").write_bytes(tail)
+    PY
+        mv -f -- "$WORK/serial-candidate" "$WORK/serial-full" &&
+          mv -f -- "$WORK/serial-diagnostic-candidate" "$WORK/serial-diagnostic"
         return
       fi
       # Byte-exact child file-size limit matches qa.py's <=1 MiB parser gate.
@@ -347,7 +370,9 @@ data:
     PY
     }
     redact_serial() {
-      python3 - "$WORK/serial-full" "$WORK/serial-redacted.log" 2>/dev/null <<'PY'
+      local snapshot="$WORK/serial-full"
+      [[ "${UPGRADE_MODE:-manual}" == manual ]] || snapshot="$WORK/serial-diagnostic"
+      python3 - "$snapshot" "$WORK/serial-redacted.log" 2>/dev/null <<'PY'
     import os, re, sys
     from pathlib import Path
     raw = Path(sys.argv[1]).read_bytes()
@@ -415,7 +440,9 @@ data:
       # parser below (the await greps, the error parsers, qa.py phase and
       # sysext-phase) sees the joined lines unchanged. A failure here is a
       # broken channel, never a phase verdict.
-      python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || serial_error channel_lineage
+      local join=kmsg-join
+      [[ "$UPGRADE_MODE" == manual ]] || join=kmsg-join-upgrade
+      python3 /opt/snow-qa/qa.py "$join" "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || serial_error channel_lineage
     }
     vm_stopped() {
       # Capture first: grep -q closing the pipe early must not make incus fail under pipefail.
@@ -466,8 +493,6 @@ data:
           [[ "$UPGRADE_MODE" == manual ]] || fail "$code"
           case "$code" in
             updater|rollback_action) fail guest_action_failed;;
-            rollback_updater|rollback_hold) fail "$code";;
-            guest_action_timeout|updater_network|updater_registry) blocked "$code";;
             *) blocked guest_probe_error_observed;;
           esac
         fi
@@ -2060,10 +2085,6 @@ data:
     def inspect(args, code, timeout=120, status=False):
         try:
             result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
-        except subprocess.TimeoutExpired as exc:
-            if code in ("updater", "rollback_action", "rollback_updater"):
-                raise GateError("guest_action_timeout") from exc
-            raise GateError(code) from exc
         except (OSError, subprocess.SubprocessError) as exc:
             raise GateError(code) from exc
         require(result.returncode == 0, code)
@@ -2512,7 +2533,7 @@ data:
         return found
 
 
-    def kmsg_join(serial):
+    def kmsg_join(serial, *, fit=False):
         """Join the kernel-log chunks into record lines and rewrite the slice."""
         path = Path(serial)
         raw = path.read_bytes()
@@ -2563,7 +2584,13 @@ data:
         # Idempotent: a line the slice already holds is never appended again.
         have = set(lines)
         added = [line for line in sorted(joined) if line not in have]
-        payload = kept + b"".join(line + b"\n" for line in added)
+        extra = b"".join(line + b"\n" for line in added)
+        if fit and len(kept) + len(extra) > SERIAL_MAX:
+            # The decoded lines use less space than their carrier lines.
+            # Reclaim that space without dropping any direct or joined record.
+            kept = b"\n".join(line for line in lines
+                              if re.fullmatch(KMSG_TOKEN, marker_token(line, b"SNOW_QA_KMSG1")) is None)
+        payload = kept + extra
         require(len(payload) <= SERIAL_MAX, "serial_size")
         with open(path, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
             stream.write(payload)
@@ -3025,20 +3052,24 @@ data:
                 return []
             return raw.splitlines() if len(raw) <= 4096 else []
 
+        failure = None
         try:
             guest_command(["/usr/libexec/bootc-update-stage"], code, timeout=timeout)
         except GateError as exc:
-            if str(exc) == code:
-                lines = read_receipt()
-                outcomes = [line for line in lines if line.startswith(b"outcome=")]
-                classes = [line for line in lines if line.startswith(b"error_class=")]
-                if outcomes == [b"outcome=failed"]:
-                    if classes == [b"error_class=network"]:
-                        raise GateError("updater_network") from exc
-                    if classes == [b"error_class=registry"]:
-                        raise GateError("updater_registry") from exc
-            raise
-        return [line for line in read_receipt() if line.startswith(b"outcome=")]
+            failure = exc
+        lines = read_receipt()
+        outcomes = [line for line in lines if line.startswith(b"outcome=")]
+        if outcomes == [b"outcome=failed"]:
+            classes = [line for line in lines if line.startswith(b"error_class=")]
+            if classes == [b"error_class=network"]:
+                raise GateError("updater_network") from failure
+            if classes == [b"error_class=registry"]:
+                raise GateError("updater_registry") from failure
+        if failure:
+            if isinstance(failure.__cause__, subprocess.TimeoutExpired):
+                raise GateError("updater_timeout") from failure
+            raise failure
+        return outcomes
 
 
     def challenge_queued_rollback(booted, rollback, action_timeout):
@@ -3217,11 +3248,11 @@ data:
         started = uptime_value(creds / "unit_started")
         require(started <= uptime_value(GUEST_PATHS["uptime"], first_field=True), "unit_start")
         # Share the phase budget between actions, retaining a probe/evidence window.
-        def action_timeout():
+        def action_timeout(code):
             now = uptime_value(GUEST_PATHS["uptime"], first_field=True)
             require(now >= started, "unit_start")
             remaining = phase_budget - 120 - (now - started)
-            require(remaining > 0, "guest_action_timeout")
+            require(remaining > 0, code)
             return remaining
         for key in ("image_n", "image_n_plus_1", "target_ref"):
             require(credential(key) == m[key], "credential")
@@ -3256,7 +3287,7 @@ data:
         pull = ["podman", "pull", m["target_ref"]]
         if has_update:
             pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
-        guest_command(pull, "policy_pull", timeout=action_timeout())
+        guest_command(pull, "policy_pull", timeout=action_timeout("policy_pull"))
         pulled = guest_command(["podman", "image", "inspect", "--format", "{{.Digest}}", m["target_ref"]], "pull_digest").decode().strip()
         # Podman may report a platform-child digest while skopeo resolved an
         # index digest. Until that relationship is verified on the pinned
@@ -3297,13 +3328,21 @@ data:
             # Attest the pre-action N boot before invoking the shipped updater.
             require(booted == m["image_n"].rsplit(":", 1)[-1] and version == m["version_n"]
                     and spec == m["target_ref"] and transport == "registry" and staged is None and rollback is None, "booted_image")
-            outcomes = run_updater("updater", action_timeout())
-            spec, transport, booted, version, staged, rollback = status_fields(guest_status())
-            require(outcomes == [b"outcome=staged"], "stage_outcome")
+            if m.get("rollback_hold"):
+                outcomes = run_updater("updater", action_timeout("updater_timeout"))
+                spec, transport, booted, version, staged, rollback = status_fields(guest_status())
+                require(outcomes == [b"outcome=staged"], "stage_outcome")
+            else:
+                guest_command(["/usr/libexec/bootc-update-stage"], "updater", timeout=action_timeout("updater"))
+                spec, transport, booted, version, staged, rollback = status_fields(guest_status())
+                marker_text = GUEST_PATHS["update_check"].read_text()
+                require(len(marker_text) <= 4096 and "outcome=staged" in marker_text.splitlines(), "stage_outcome")
             try:
                 with GUEST_PATHS["update_staged"].open("rb") as source:
                     staged_marker(m, source.read(4097))
             except OSError as exc:
+                if not m.get("rollback_hold"):
+                    raise
                 raise GateError("stage_marker") from exc
             action, marker = "staged", m["image_n_plus_1"].rsplit(":", 1)[-1]
         elif phase == "rollback":
@@ -3312,10 +3351,10 @@ data:
                     staged is None and rollback == m["image_n"].rsplit(":", 1)[-1], "rollback_image")
             # Preserve the attested pre-action state: rollback changes pending
             # deployment bookkeeping, not the currently running boot.
-            guest_command(["bootc", "rollback"], "rollback_action", timeout=action_timeout())
+            guest_command(["bootc", "rollback"], "rollback_action", timeout=action_timeout("rollback_action"))
             action = "rolled-back"
             if m.get("rollback_hold"):
-                challenge_queued_rollback(booted, rollback, action_timeout)
+                challenge_queued_rollback(booted, rollback, lambda: action_timeout("updater_timeout"))
                 action = "rollback-held"
         # After the update/rollback action, so this boot's reads are all counted.
         # -q drops the "-- No entries --" banner; empty or banner-only output means
@@ -4514,9 +4553,9 @@ data:
                     raise GateError("report_code") from exc
                 exec(code, scope)
                 return scope["main"](argv[1])
-            elif argv[0] == "kmsg-join" and len(argv) == 2:
+            elif argv[0] in ("kmsg-join", "kmsg-join-upgrade") and len(argv) == 2:
                 # lab#177: after the serial slice is written, before any parser.
-                kmsg_join(argv[1])
+                kmsg_join(argv[1], fit=argv[0] == "kmsg-join-upgrade")
             else:
                 raise GateError("usage")
             return 0

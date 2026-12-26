@@ -318,11 +318,11 @@ def upgrade_verdict(record: dict, status: dict, now: datetime) -> tuple[str, str
                         if step == "installed-n" and code == "phase_timeout":
                             return "NO ANSWER", None, "the starting image did not come up"
                         if phases and (code in ("phase_timeout", "booted_digest") or code in {
-                            "stage": {"updater", "guest_action_timeout", "stage_outcome", "stage_marker", "staged_image"},
-                            "rollback": {"rollback_action", "guest_action_timeout", "rollback_updater", "rollback_hold"},
+                            "stage": {"updater", "updater_timeout", "stage_outcome", "stage_marker", "staged_image"},
+                            "rollback": {"rollback_action", "updater_timeout", "rollback_updater", "rollback_hold"},
                             "boot-n": {"staged_image", "rollback_hold"},
                         }.get(step, ())):
-                            return "FAIL", step, code
+                            return "FAIL", step, "the update did not finish" if code == "updater_timeout" else code
                 return "NO ANSWER", None, code
         messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]
         if status.get("phase") in ("Failed", "Error") and any("deadline" in m.lower() for m in messages):

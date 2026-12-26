@@ -474,15 +474,20 @@ this decision table to the runner's observations for the matching digest pair:
 | Observation | Verdict |
 | --- | --- |
 | The old image never reports by its deadline. | `NO ANSWER`: the starting image did not come up. |
-| The VM, lab host, or network is unavailable as seen from outside, or the updater reports a registry or network error. | `NO ANSWER` with that reason. |
+| The VM, lab host, or network is unavailable as seen from outside, or the updater itself reports a registry or network error in a fresh failed receipt. | `NO ANSWER` with that reason. |
+| The updater times out without reporting a network or registry error. | `FAIL` at that step: the update did not finish. |
 | After the old image reported in this VM, the new image does not report within its full time, reports a different digest, or the update step fails. | `FAIL` with the step. |
 | During rollback, the old image does not come back in time, another digest runs, the rollback action or hold challenge fails, or an update is still staged at the end. | `FAIL` with the step. |
 | Every step reports the expected digest and the run completes. | `PASS`. |
 | Anything else. | `NO ANSWER` with the raw code, when present. |
 
-A `STOPPED` observation does not shorten the report deadline. Console snapshots
-are cut off at 1 MiB; a console read or parse error is not itself a verdict.
+A `STOPPED` observation does not shorten the report deadline. The runner keeps
+a console tail and protocol lines separately, each bounded at 1 MiB, so chatter
+does not push out a report. Rejoining kernel chunks makes room for recovered
+records if necessary. A console read or parse error is not itself a verdict.
 At the deadline the runner checks VM reachability separately from console access.
+Manual lifecycle runs keep their existing `FAILED: guest_action_failed` result
+for updater or rollback hangs and updater errors, including network and registry errors.
 The lane does not answer a LUKS prompt: it tests unattended TPM unlock.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
 The scheduled Pages freshness job is red while the newest published conclusive

@@ -1105,7 +1105,8 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
         if args[:2] == ["podman", "image"]:
             return subprocess.CompletedProcess(args, 0, ("sha256:" + NEXT).encode(), b"")
         if args == updater:
-            assert not (root / "update-check").exists()
+            # Only the upgrade modes clear a receipt before running the updater.
+            assert (root / "update-check").exists() == (not hold_fault)
             if phase == "rollback":
                 assert status["status"]["rollbackQueued"] is True
                 (root / "update-check").write_text("outcome=rollback-queued\n")
@@ -2683,8 +2684,8 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
     reasons = {"policy": "policy", "pull_failure": "policy_pull", "pull_timeout": "policy_pull", "pull_mismatch": "pull_digest",
                "secure_boot": "secure_boot", "tpm_unsigned": "tpm_token", "tpm_pcrlock": "tpm_token",
                "tpm_wrong_pcrs": "tpm_token", "marker": "stage_marker", "outcome": "stage_outcome",
-               "updater": "updater", "updater_network": "updater_network", "updater_registry": "updater_registry",
-               "updater_timeout": "guest_action_timeout", "rollback_timeout": "guest_action_timeout",
+               "updater": "updater", "updater_network": "updater", "updater_registry": "updater",
+               "updater_timeout": "updater", "rollback_timeout": "rollback_action",
                "wrong_boot": "boot_identity", "rollback_failure": "rollback_action",
                "pre_spec": "booted_image", "pre_image_n": "booted_image", "pre_transport": "booted_image",
                "rollback_transport": "rollback_image", "rollback_registry": "rollback_image", "root_device_missing": "root_luks",
@@ -2692,6 +2693,16 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
                "esp_missing": "esp_discovery", "bls_wrong": "uki_bls", "bls_linux": "uki_bls"}
     with pytest.raises(qa.GateError, match="^" + reasons[damage] + "$"):
         qa.guest(creds)
+    if damage in ("updater_timeout", "updater_network", "updater_registry", "rollback_timeout"):
+        monkeypatch.setattr(qa, "publish", lambda marker: (tmp_path / "failure-marker").write_text(marker + "\n"))
+        assert qa.main(["guest", str(creds)]) == 1
+        await_fn = re.search(r"(?ms)^await\(\) \{\n.*?^\}$", run_script()).group()
+        commands = (await_fn + '\nUPGRADE_MODE=manual\nserial() { cp "$WORK/failure-marker" "$WORK/serial"; }\n'
+                    'fail() { echo "FAILED: $1"; exit 1; }\nblocked() { echo "BLOCKED: $1"; exit 1; }\n'
+                    'await SNOW_QA_V1 2\n')
+        result = run(["bash", "-c", commands], env={**os.environ, "WORK": str(tmp_path)},
+                     capture_output=True, text=True, timeout=5)
+        assert (result.returncode, result.stdout.strip()) == (1, "FAILED: guest_action_failed")
     if damage in ("pre_spec", "pre_image_n", "pre_transport", "uki_other_entry", "uki_unmeasured", "uki_partial", "uki_prefixed", "esp_ambiguous", "esp_missing", "bls_wrong", "bls_linux", "tpm_unsigned", "tpm_pcrlock", "tpm_wrong_pcrs"):
         assert ["/usr/libexec/bootc-update-stage"] not in calls
     if damage in ("rollback_transport", "rollback_registry"):
@@ -3213,8 +3224,8 @@ UPGRADE_TIMEOUTS = {
     "upgrade_lost_console": ("boot-n-plus-1", "", "phase_timeout"),
 }
 UPGRADE_ACTION_ERRORS = {
-    "upgrade_stage_timeout": ("stage", "guest_action_timeout"),
-    "upgrade_rollback_timeout": ("rollback", "guest_action_timeout"),
+    "upgrade_stage_timeout": ("stage", "updater_timeout"),
+    "upgrade_rollback_timeout": ("rollback", "updater_timeout"),
     "upgrade_stage_network": ("stage", "updater_network"),
     "upgrade_rollback_registry": ("rollback", "updater_registry"),
     "upgrade_unknown_error": ("rollback", "new_guest_check"),
@@ -3334,7 +3345,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
                 # lab#174: the kept lines follow the 6 fixed lines, one per line.
                 print('seq=1 device=dm-0 inode=174546 pos=25952256 level=-1')
                 print('seq=2 device=dm-0 inode=174546 pos=4128768 level=-1')
-        elif cmd == 'kmsg-join':
+        elif cmd in ('kmsg-join', 'kmsg-join-upgrade'):
             # lab#177: the serial slice is already written; the join is a no-op here.
             log('kmsg-join ' + Path(sys.argv[2]).name)
             print('serial_record=1 kmsg_record=0')
@@ -5358,10 +5369,50 @@ def test_kmsg_join_keeps_the_sysext_record_a_long_boot_carries(qa, tmp_path, cap
     capsys.readouterr()
 
 
+@pytest.mark.parametrize("channel", ["serial", "kmsg"])
+def test_large_upgrade_console_still_attests_with_real_probe(qa, tmp_path, channel):
+    normalized, checks = phase_files(tmp_path, qa)
+    phase = "boot-n-plus-1"
+    line = serial_record(phase_record(phase)).split("\n")[1]
+    report = line.encode() + b"\n" if channel == "serial" else kmsg_copy(qa, line)
+    console = tmp_path / "console"
+    chatter = b"a long uninteresting boot message\n" * 40000
+    # The report must survive even when the evidence tail no longer has it.
+    console.write_bytes(chatter + report + chatter)
+    script = run_script()
+    functions = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}$", script).group()
+                          for name in ("capture_serial", "serial_error", "serial", "await"))
+    functions = functions.replace("/opt/snow-qa/qa.py", str(tmp_path / "qa.py"))
+    incus = tmp_path / "incus"
+    incus.write_text('#!/bin/sh\ncat "$WORK/console"\n')
+    incus.chmod(0o755)
+    for name in ("serial-anchor", "serial-baseline", "serial-last"):
+        (tmp_path / name).touch()
+    commands = ("set -Eeuo pipefail\n" + functions + '\nVM=test\nUPGRADE_MODE=observed\n'
+                'fail() { echo "$1"; exit 1; }\nawait SNOW_QA_V1 2\n')
+    result = subprocess.run(["bash", "-c", commands], env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                            "WORK": str(tmp_path)}, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "serial-diagnostic").stat().st_size <= qa.SERIAL_MAX
+    assert qa.main(["phase", str(normalized), phase, NONCE, "none", str(tmp_path / "serial"), str(checks)]) == 0
+
+
+def test_upgrade_kmsg_join_makes_room_without_dropping_direct_or_joined_records(qa, tmp_path):
+    joined = serial_record(phase_record("stage")).split("\n")[1]
+    direct = serial_record(phase_record("installed-n")).split("\n")[1]
+    records = direct.encode() + b"\n" + kmsg_copy(qa, joined)
+    serial = tmp_path / "serial"
+    serial.write_bytes(b"x" * (qa.SERIAL_MAX - 1 - len(records)) + b"\n" + records)
+    assert qa.main(["kmsg-join-upgrade", str(serial)]) == 0
+    assert serial.stat().st_size <= qa.SERIAL_MAX
+    assert direct.encode() in serial.read_bytes().splitlines()
+    assert joined.encode() in serial.read_bytes().splitlines()
+
+
 def test_run_serial_joins_the_kernel_chunks_before_any_parser():
     script = run_script()
     body = re.search(r"(?ms)^serial\(\) \{\n.*?^\}\n", script).group()
-    join = ('python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel"'
+    join = ('python3 /opt/snow-qa/qa.py "$join" "$WORK/serial" > "$WORK/serial-channel"'
             ' 2>/dev/null || serial_error channel_lineage')
     assert join in body
     # After the slice is written, and before the phase parsers read it.
