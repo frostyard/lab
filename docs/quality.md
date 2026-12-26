@@ -39,9 +39,10 @@ and installer workflows provide separate, non-continuous evidence.
    identify their product by workflow name, never by the mixed lane's latest
    run. A record without `qaOutcome` remains legacy unknown despite suggestive
    `result` text. A `Failed` poll with no passed or failed scenario has
-   `qaOutcome: unknown`. For example, the container runner fails a suite with
-   only skips. This blocks digest storage but does not establish an image
-   failure. Empty container `checks` are not per-step coverage.
+   `qaOutcome: unknown` ([ADR-0023](adr/0023-require-scenario-evidence-for-container-qa.md)). For
+   example, the container runner fails a suite with only skips. This blocks
+   digest storage but does not establish an image failure. Empty container
+   `checks` are not per-step coverage.
    `digest` is the poll's remote sha256 digest, or `null` when the registry
    returned no digest (the `none` sentinel) or the value is not a full digest.
    `carried` means phase `Succeeded`, no Behave result, `changed: "false"`, a
