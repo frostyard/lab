@@ -166,8 +166,10 @@ def test_manifest_uses_exact_digests_and_version_tag(observer, qa, monkeypatch):
 
 
 @pytest.mark.parametrize("fault,reason", [(None, None), ("canceled", "rollback_hold"), ("restaged", "rollback_hold"),
-                                           ("pre-fix", "rollback_updater"), ("already-running", "rollback_hold"),
-                                           ("no-op", "rollback_hold"), ("no-namespace", "rollback_isolation")])
+                                           ("pre-fix", "rollback_hold"), ("no-op", "rollback_hold"),
+                                           ("network", "updater_network"), ("registry", "updater_registry"),
+                                           ("signature", "rollback_updater"), ("stale", "rollback_updater"),
+                                           ("timeout", "guest_action_timeout")])
 def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp_path, monkeypatch, fault, reason):
     m = manifest()
     m["target_ref"] = m["version_tag_n_plus_1"]
@@ -183,36 +185,39 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     responses = iter([before, after])
     monkeypatch.setattr(qa, "guest_status", lambda: next(responses))
     receipt = tmp_path / "update-check"
-    receipt.write_text("outcome=rollback-queued\n")  # stale receipt must not count
+    receipt.write_text("outcome=failed\nerror_class=network\n" if fault == "stale" else "outcome=rollback-queued\n")
     monkeypatch.setitem(qa.GUEST_PATHS, "update_check", receipt)
     calls = []
+    run = subprocess.run
 
-    def command(args, code, timeout):
-        calls.append((args, timeout))
-        if args[-1] == "/usr/bin/true":
-            if fault == "no-namespace":
-                raise qa.GateError(code)
-            return
-        assert args[-1] == "/usr/libexec/bootc-update-stage"
-        assert not receipt.exists()
-        # Before snosi#1500 the stager pulls first, then exits successfully with
-        # 'current' when the followed tag is already booted. Without registry
-        # access it fails that pull. Neither case is a rollback hold.
-        if fault == "pre-fix" and args[:3] == ["unshare", "--net", "--"]:
-            raise qa.GateError(code)
+    def command(args, **kwargs):
+        calls.append(args)
+        assert args == ["/usr/libexec/bootc-update-stage"]
+        assert not receipt.exists(), "the result must come from this invocation"
+        if fault == "timeout":
+            return run(["sleep", "5"], **kwargs)
+        if fault in ("network", "registry", "signature", "stale"):
+            # The shipped stager exits 1 and writes this receipt, not stderr,
+            # as its stable classification of a failed attempt.
+            if fault != "stale":
+                receipt.write_text(f"outcome=failed\nerror_class={fault}\n")
+            return run(["sh", "-c", "exit 1"], **kwargs)
         if fault != "no-op":
-            outcome = "current" if fault in ("pre-fix", "already-running") else "rollback-queued"
-            receipt.write_text(f"outcome={outcome}\n")
+            # The pre-fix stager exits 0 with 'current' on the already booted tag.
+            receipt.write_text("outcome=current\n" if fault == "pre-fix" else "outcome=rollback-queued\n")
+        return run(["sh", "-c", "exit 0"], **kwargs)
 
-    monkeypatch.setattr(qa, "guest_command", command)
+    monkeypatch.setattr(qa.subprocess, "run", command)
+
+    def budget():
+        return 0.05 if fault == "timeout" else 42
+
     if reason:
         with pytest.raises(qa.GateError, match=f"^{reason}$"):
-            qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], lambda _: 42)
+            qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], budget)
     else:
-        qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], lambda _: 42)
-    isolate = ["unshare", "--net", "--"]
-    assert calls == [(isolate + ["/usr/bin/true"], 42)] + (
-        [] if fault == "no-namespace" else [(isolate + ["/usr/libexec/bootc-update-stage"], 42)])
+        qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], budget)
+    assert calls == [["/usr/libexec/bootc-update-stage"]]
 
 
 @pytest.mark.parametrize("summary,raw_phase,checks,expected", [
@@ -223,6 +228,9 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     ("FAILED: result unavailable", "Failed", False, "NO ANSWER"),
     ("FAILED: preflight_mismatch:oci_assembly", "Failed", False, "NO ANSWER"),
     ("BLOCKED: manifest_unavailable", "Failed", False, "NO ANSWER"),
+    ("BLOCKED: guest_action_timeout", "Failed", False, "NO ANSWER"),
+    ("BLOCKED: updater_network", "Failed", False, "NO ANSWER"),
+    ("BLOCKED: updater_registry", "Failed", False, "NO ANSWER"),
 ])
 def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path, summary, raw_phase, checks, expected):
     collector = module(ROOT / "scripts/collect_runs.py")
@@ -243,6 +251,8 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     now = collector.utc(t2)
     reports = collector.upgrade_reports(state, [w], now)
     assert reports[0]["answer"] == expected
+    if summary.startswith("BLOCKED: "):
+        assert reports[0]["reason"] == summary.removeprefix("BLOCKED: ")
     assert reports[0]["queueSeconds"] == reports[0]["runSeconds"] == 600
     assert (reports[0]["fromDigest"], reports[0]["toDigest"]) == (digest("a"), digest("b"))
     assert "private" not in json.dumps(reports)

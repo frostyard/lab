@@ -416,7 +416,11 @@ data:
       # on this boot's console and an already attested baseline in this VM.
       if [[ "$UPGRADE_MODE" != manual && "$REFERENCE_BOOT" == 1 &&
             "$STEP" =~ ^(boot-n-plus-1|rollback|boot-n)$ ]] &&
-         LC_ALL=C grep -aEq '(^|\][[:blank:]]+)(Kernel panic - not syncing:|No bootable device)' "$WORK/serial"; then
+         tr '\r' '\n' < "$WORK/serial" | LC_ALL=C sed -E 's/\x1b\[[0-?]*[ -/]*[@-~]//g' |
+           LC_ALL=C grep -aE -e '^([[:blank:]]*\[[[:blank:]0-9.]+\])?[[:blank:]]*Kernel panic - not syncing:' \
+             -e '^BdsDxe: No bootable option or device was found\.[[:blank:]]*$' \
+             -e '^(Entering emergency mode\.[[:blank:]]*$|You are in emergency mode\.)' \
+             -e '^[[:blank:]]*(🔐 )?Please enter passphrase for disk [^[:cntrl:]]+:' >/dev/null; then
         fail guest_did_not_boot
       fi
       blocked "$reason"
@@ -454,7 +458,7 @@ data:
           case "$code" in
             updater|rollback_action) fail guest_action_failed;;
             rollback_updater|rollback_hold) fail "$code";;
-            rollback_timeout|rollback_isolation) blocked "$code";;
+            guest_action_timeout|updater_network|updater_registry) blocked "$code";;
             booted_image|rollback_image|stage_outcome)
               [[ "$UPGRADE_MODE" == manual ]] && blocked guest_probe_error_observed
               fail "$code";;
@@ -2045,8 +2049,8 @@ data:
         try:
             result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
-            if code == "rollback_updater":
-                raise GateError("rollback_timeout") from exc
+            if code in ("updater", "rollback_action", "rollback_updater"):
+                raise GateError("guest_action_timeout") from exc
             raise GateError(code) from exc
         except (OSError, subprocess.SubprocessError) as exc:
             raise GateError(code) from exc
@@ -2995,6 +2999,35 @@ data:
             raise GateError("bootc_status") from exc
 
 
+    def run_updater(code, timeout):
+        # A failed or no-op invocation must not inherit another check's receipt.
+        receipt = GUEST_PATHS["update_check"]
+        receipt.unlink(missing_ok=True)
+
+        def read_receipt():
+            try:
+                with receipt.open("rb") as stream:
+                    raw = stream.read(4097)
+            except OSError:
+                return []
+            return raw.splitlines() if len(raw) <= 4096 else []
+
+        try:
+            guest_command(["/usr/libexec/bootc-update-stage"], code, timeout=timeout)
+        except GateError as exc:
+            if str(exc) == code:
+                lines = read_receipt()
+                outcomes = [line for line in lines if line.startswith(b"outcome=")]
+                classes = [line for line in lines if line.startswith(b"error_class=")]
+                if outcomes == [b"outcome=failed"]:
+                    if classes == [b"error_class=network"]:
+                        raise GateError("updater_network") from exc
+                    if classes == [b"error_class=registry"]:
+                        raise GateError("updater_registry") from exc
+            raise
+        return [line for line in read_receipt() if line.startswith(b"outcome=")]
+
+
     def challenge_queued_rollback(booted, rollback, action_timeout):
         for attempt in range(2):
             status = guest_status()
@@ -3002,21 +3035,9 @@ data:
             require(status["status"].get("rollbackQueued") is True and
                     (current, staged, old) == (booted, None, rollback), "rollback_hold")
             if attempt == 0:
-                # Both tags stay immutable. With no route to the registry, an
-                # updater that tries to pull before honoring the rollback fails
-                # even when the followed tag happens to be the running image.
-                isolate = ["unshare", "--net", "--"]
-                guest_command(isolate + ["/usr/bin/true"], "rollback_isolation",
-                              timeout=action_timeout("rollback_isolation"))
-                receipt = GUEST_PATHS["update_check"]
-                receipt.unlink(missing_ok=True)
-                guest_command(isolate + ["/usr/libexec/bootc-update-stage"], "rollback_updater",
-                              timeout=action_timeout("rollback_updater"))
-                try:
-                    with receipt.open("rb") as stream:
-                        outcomes = [line for line in stream.read(4096).splitlines() if line.startswith(b"outcome=")]
-                except OSError as exc:
-                    raise GateError("rollback_hold") from exc
+                # An older updater can return 0 with 'current' because the
+                # followed tag is already running. Only a fresh queued result counts.
+                outcomes = run_updater("rollback_updater", action_timeout())
                 require(outcomes == [b"outcome=rollback-queued"], "rollback_hold")
 
 
@@ -3183,11 +3204,11 @@ data:
         started = uptime_value(creds / "unit_started")
         require(started <= uptime_value(GUEST_PATHS["uptime"], first_field=True), "unit_start")
         # Share the phase budget between actions, retaining a probe/evidence window.
-        def action_timeout(code):
+        def action_timeout():
             now = uptime_value(GUEST_PATHS["uptime"], first_field=True)
             require(now >= started, "unit_start")
             remaining = phase_budget - 120 - (now - started)
-            require(remaining > 0, code)
+            require(remaining > 0, "guest_action_timeout")
             return remaining
         for key in ("image_n", "image_n_plus_1", "target_ref"):
             require(credential(key) == m[key], "credential")
@@ -3222,7 +3243,7 @@ data:
         pull = ["podman", "pull", m["target_ref"]]
         if has_update:
             pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
-        guest_command(pull, "policy_pull", timeout=action_timeout("policy_pull"))
+        guest_command(pull, "policy_pull", timeout=action_timeout())
         pulled = guest_command(["podman", "image", "inspect", "--format", "{{.Digest}}", m["target_ref"]], "pull_digest").decode().strip()
         # Podman may report a platform-child digest while skopeo resolved an
         # index digest. Until that relationship is verified on the pinned
@@ -3259,10 +3280,9 @@ data:
             # Attest the pre-action N boot before invoking the shipped updater.
             require(booted == m["image_n"].rsplit(":", 1)[-1] and version == m["version_n"]
                     and spec == m["target_ref"] and transport == "registry" and staged is None and rollback is None, "booted_image")
-            guest_command(["/usr/libexec/bootc-update-stage"], "updater", timeout=action_timeout("updater"))
+            outcomes = run_updater("updater", action_timeout())
             spec, transport, booted, version, staged, rollback = status_fields(guest_status())
-            marker_text = GUEST_PATHS["update_check"].read_text()
-            require(len(marker_text) <= 4096 and "outcome=staged" in marker_text.splitlines(), "stage_outcome")
+            require(outcomes == [b"outcome=staged"], "stage_outcome")
             with GUEST_PATHS["update_staged"].open("rb") as source:
                 staged_marker(m, source.read(4097))
             action, marker = "staged", m["image_n_plus_1"].rsplit(":", 1)[-1]
@@ -3272,7 +3292,7 @@ data:
                     staged is None and rollback == m["image_n"].rsplit(":", 1)[-1], "rollback_image")
             # Preserve the attested pre-action state: rollback changes pending
             # deployment bookkeeping, not the currently running boot.
-            guest_command(["bootc", "rollback"], "rollback_action", timeout=action_timeout("rollback_action"))
+            guest_command(["bootc", "rollback"], "rollback_action", timeout=action_timeout())
             action = "rolled-back"
             if m.get("rollback_hold"):
                 challenge_queued_rollback(booted, rollback, action_timeout)

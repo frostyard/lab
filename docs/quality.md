@@ -414,7 +414,7 @@ effort. The one check is the lifecycle record shape: a malformed
 `fsverity_lines` field fails the record like any other malformed field
 (`phase_mismatch`), because then the guest probe itself is not trustworthy. Kernel logs are only read, as above.
 
-## Snow bootc lifecycle evidence
+## Manual Snow bootc lifecycle evidence
 
 The [manual Snow bootc WorkflowTemplate](../argo/workflow-templates/run-snow-bootc-lifecycle.yaml)
 accepts explicit public `manifest-json` and optional `keep-vm-on-failure`

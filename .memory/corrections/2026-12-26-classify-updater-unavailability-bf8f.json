@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Keep guest action timeouts and the shipped updater's fresh network or registry failures out of the image failure alert. Demand the queued-rollback receipt instead of causing a registry failure in the challenge.",
+  "evidence": "Blocking review of 801b545c",
+  "promoted_to": ""
+}

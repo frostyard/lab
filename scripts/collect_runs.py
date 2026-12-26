@@ -331,7 +331,7 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
             elif summary.startswith("BLOCKED: "):
                 code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
                 reason = code if code in ("manifest_unavailable", "packages_unavailable", "nothing_waiting",
-                                          "rollback_timeout", "rollback_isolation") else "proof unavailable"
+                                          "guest_action_timeout", "updater_network", "updater_registry") else "proof unavailable"
             elif summary == "PASS: verified_rollback_hold" and status.get("phase") in ("Failed", "Error"):
                 reason = "workflow did not confirm cleanup"
         messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]

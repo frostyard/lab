@@ -451,11 +451,10 @@ inputs; the existing signed ISO, key, image and tag checks still run before
 VM creation. The mode adds a Snow-only manifest key `"rollback_hold": true`.
 It requires the immutable N+1 target and excludes the optional probe modes.
 In the rollback boot the guest queues the rollback, checks both deployments,
-runs the shipped updater in a network namespace with no registry route, and
-requires a fresh `outcome=rollback-queued` receipt. An older updater that
-tries to pull first cannot report success just because it already runs the
-followed version. `rollbackQueued` must remain set with no staged update
-through that attempt. The next boot must attest N with no staged update or
+runs the shipped updater, and requires a fresh `outcome=rollback-queued`
+receipt. An older updater that reports `outcome=current` because it already
+runs the followed version does not pass. `rollbackQueued` must remain set
+with no staged update through that attempt. The next boot must attest N with no staged update or
 further queued rollback. Guest commands have bounded time budgets. No part
 of this path writes to the registry.
 
@@ -470,9 +469,13 @@ poll running.
 In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
 and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`
 with a specific step, or `NO ANSWER` with a reason. A later boot failure
-observed on the fresh console (for example, a kernel panic) is `FAIL` at that
-boot step after N has been attested. An unverified preflight, missing guest
-record without positive failure evidence, or lab timeout is `NO ANSWER`.
+is `FAIL` at that boot step if N already booted and the fresh console shows
+OVMF's `BdsDxe: No bootable option or device was found.`, a kernel panic,
+emergency mode, or a LUKS passphrase prompt, and the boot never attests. The
+lane does not answer the prompt: this is a test of unattended TPM unlock.
+An unverified preflight, a missing guest record without boot-failure evidence,
+a guest action timeout, or the updater's `network` or `registry` error class
+is `NO ANSWER`.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
 The scheduled Pages freshness job is red while the newest published conclusive
 verdict is `FAIL`, independent of schedule gaps. Manual or push Pages runs
@@ -481,9 +484,10 @@ do not send this alert, and Pages deployment does not depend on freshness.
 ### Maintainer-only deliberate failure after merge
 
 Prepare a signed Snow candidate that still boots but whose shipped
-`/usr/libexec/bootc-update-stage` returns nonzero on the queued-rollback
-challenge. Publish it under its immutable
-version tag only, with no `latest`, `forky` or other user-followed alias. Use a
+`/usr/libexec/bootc-update-stage` returns nonzero immediately on the
+queued-rollback challenge for a deliberate local error, not a network or
+registry failure. Publish it under its immutable version tag only, with no
+`latest`, `forky` or other user-followed alias. Use a
 reviewed public `MANIFEST_FILE` as above with a working N, that candidate's
 exact digest and immutable target, and `"rollback_hold": true`. Submit once
 with the approved lab operator context:
