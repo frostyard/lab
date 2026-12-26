@@ -43,8 +43,9 @@ python -m pip install -r requirements-test.txt
 python -m pytest -q
 ```
 
-`requirements-test.txt` pins pytest plus the offline YAML and Kubernetes 1.36
-schema validators. `pytest.ini` discovers the tests under `tests/`. When changing
+`requirements-test.txt` pins pytest, Behave for the container runner tests,
+and the offline YAML and Kubernetes schema validators. `pytest.ini` discovers
+the tests under `tests/`. When changing
 `scripts/collect_runs.py`, you can run its focused tests during development:
 
 ```bash

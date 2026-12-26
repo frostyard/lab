@@ -684,6 +684,7 @@ def test_image_pollers_and_digest_state_are_one_to_one(manifests):
         assert arguments["variant"] == image_name
         assert arguments["state-key"] == f"digest-{image_name}-{tag}"
         assert arguments["image-digest"] == ""
+        assert arguments.get("run-qa", "true") == "true", f"{name} must not opt out of QA"
         assert tag in collect_runs.STREAMS, f"{name} polls an unknown stream {tag!r}"
         if tag == "forky":
             assert arguments["suites"] == "smoke", name
@@ -746,6 +747,12 @@ def test_image_poller_persists_only_after_qa_or_explicit_opt_out(manifests):
     assert tasks["run-pipeline"]["when"] == (
         "{{tasks.check-digest.outputs.parameters.changed}} == true && "
         "{{workflow.parameters.run-qa}} == true"
+    )
+    pipeline_arguments = parameter_map(
+        tasks["run-pipeline"]["arguments"]["parameters"], "run-pipeline arguments"
+    )
+    assert pipeline_arguments["image-digest"]["value"] == (
+        "{{tasks.check-digest.outputs.parameters.remote-digest}}"
     )
     assert tasks["update-digest"]["depends"] == (
         "check-digest.Succeeded && "

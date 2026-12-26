@@ -91,6 +91,10 @@ The suites boot the bootc image as a nested systemd container
 (`podman run --systemd=always … /sbin/init`) and run `behave` against that live
 system. Tests then read exactly like assertions a user would make on a running
 machine, and a lane costs a pull plus ~20 seconds of boot rather than a VM.
+A container lane fails if its Behave report has neither a passed nor a failed
+scenario, or if no report was produced. Skipped scenarios remain visible in
+the summary but cannot satisfy the QA gate
+([ADR-0010](../adr/0010-vacuous-success-is-forbidden.md)).
 
 The trade is real and bounded — a container cannot assert on:
 
