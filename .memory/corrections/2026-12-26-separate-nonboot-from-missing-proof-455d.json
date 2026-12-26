@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "A later boot failure after an attested baseline needs a step-specific failure verdict. Missing boot evidence alone remains NO ANSWER.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

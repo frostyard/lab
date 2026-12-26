@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Reconcile and publish a terminal worker failure even when the worker never claimed the digest. Do not let a deterministic-name conflict turn a provisioner failure into a queue timeout.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

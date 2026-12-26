@@ -17,7 +17,7 @@ existing poll's fetch results without changing smoke or submitting from snosi.
 Retain one replaceable pending pair and claim it only while holding the
 existing VM semaphore. Do not cancel a claimed run. Publish the pair and the
 verdict through the run feed and let the scheduled Pages freshness job alert
-on a recent confirmed failure.
+while the newest published conclusive verdict is a failure.
 
 ## Consequences
 

@@ -255,15 +255,14 @@ def rollup(runs: list[dict]) -> list[dict]:
 
 
 UPGRADE_PHASES = ("installed-n", "stage", "boot-n-plus-1", "rollback", "boot-n")
-UPGRADE_STEPS = ("prepare", "install", *UPGRADE_PHASES)
 UPGRADE_FAILURES = {
     "guest_action_failed", "rollback_updater", "rollback_hold", "booted_image", "staged_image",
     "rollback_image", "stage_outcome", "fsverity_errors",
-    "preflight_mismatch:oci_assembly", "preflight_mismatch:oci_capability",
 }
 UPGRADE_NO_ANSWERS = {
     "waiting", "superseded", "queue timeout", "nothing to compare with", "registry-unavailable",
-    "already tested or attempted", "result pending",
+    "already tested or attempted", "result pending", "packages_unavailable", "claim_unavailable",
+    "nothing_waiting", "worker failed before claim", "worker tools unavailable",
 }
 
 
@@ -300,6 +299,11 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
         reason = "queue timeout"
     if reason == "result pending" and not workflow:
         reason = "missing workflow"
+    failed_dispatch = record.get("failedDispatch")
+    if not isinstance(failed_dispatch, str) or not re.fullmatch(r"sup-[a-f0-9]{32}", failed_dispatch):
+        failed_dispatch = None
+    if not workflow and failed_dispatch:
+        finished = record.get("dispatchFinished")
     if workflow and old and new:
         # Exact main runner node only, never the wrapper/exit handler's result.
         nodes = [n for n in (status.get("nodes") or {}).values() if n.get("templateName") == "run"
@@ -316,14 +320,18 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
                 result, reason = "PASS", None
             elif summary.startswith("FAILED: ") and node.get("phase") == "Failed" and utc(finished):
                 code = summary.removeprefix("FAILED: ").split(";", 1)[0]
-                if matching_pair and run_step in UPGRADE_STEPS and code in UPGRADE_FAILURES:
+                boot_failed = (code == "guest_did_not_boot" and run_step in UPGRADE_PHASES[2:]
+                               and phases == UPGRADE_PHASES[:UPGRADE_PHASES.index(run_step)])
+                if matching_pair and (boot_failed or (run_step in UPGRADE_PHASES and code in UPGRADE_FAILURES)):
                     result, reason, step = "FAIL", code, run_step
                 elif code == "interrupted":
                     reason = "interrupted"
+                elif code.startswith("preflight_mismatch:"):
+                    reason = "preflight could not verify inputs"
             elif summary.startswith("BLOCKED: "):
                 code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
                 reason = code if code in ("manifest_unavailable", "packages_unavailable", "nothing_waiting",
-                                          "rollback_timeout") else "proof unavailable"
+                                          "rollback_timeout", "rollback_isolation") else "proof unavailable"
             elif summary == "PASS: verified_rollback_hold" and status.get("phase") in ("Failed", "Error"):
                 reason = "workflow did not confirm cleanup"
         messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]
@@ -334,7 +342,7 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
             reason = "run timeout"
     return {
         "fromDigest": old, "toDigest": new,
-        "workflow": workflow["metadata"]["name"] if workflow else None,
+        "workflow": workflow["metadata"]["name"] if workflow else failed_dispatch,
         "observed": observed, "started": started if utc(started) else None,
         "finished": finished if utc(finished) else None,
         "queueSeconds": elapsed(observed, started), "runSeconds": elapsed(started, finished),

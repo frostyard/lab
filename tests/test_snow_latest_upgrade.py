@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import copy
 import importlib.util
-import io
 import json
+import subprocess
 from datetime import timedelta
 from pathlib import Path
 
@@ -79,7 +79,7 @@ def test_registry_failure_does_not_replace_baseline_and_expired_pair_cannot_clai
 
 def poll_workflow(c, hour, *, owner="image-poll-snow-latest"):
     stamp, uid, value = poll(c, hour)
-    return {"metadata": {"uid": uid, "ownerReferences": [{"kind": "CronWorkflow", "name": owner, "controller": True}]},
+    return {"metadata": {"name": "poll-" + uid, "uid": uid, "ownerReferences": [{"kind": "CronWorkflow", "name": owner, "controller": True}]},
             "spec": {"workflowTemplateRef": {"name": "image-poller"}},
             "status": {"phase": "Failed", "nodes": {"fetch": {"phase": "Succeeded", "templateName": "fetch-remote",
                       "finishedAt": stamp, "outputs": {"parameters": [{"name": "digest", "value": value}]}}}}}
@@ -138,25 +138,37 @@ def test_claim_retries_with_a_fresh_resource_version(observer, monkeypatch):
 def test_manifest_uses_exact_digests_and_version_tag(observer, qa, monkeypatch):
     a, b = digest("a"), digest("b")
     queried = []
+    index_url = qa.ISO_BASE + "SHA256SUMS"
 
-    def inspect(ref):
-        queried.append(ref)
-        return {"Labels": {"org.opencontainers.image.version": "2026122600000" + str(len(queried))}}
+    def command(args, **kwargs):
+        assert kwargs["capture_output"] and kwargs["timeout"] <= 120
+        if args[0] == "skopeo":
+            queried.append(args[-1])
+            output = json.dumps({"Digest": args[-1].split("@")[-1], "Labels": {"org.opencontainers.image.version": "2026122600000" + str(len(queried))}}).encode()
+        else:
+            assert args[0] == "curl" and "--max-filesize" in args and args[-1] == index_url
+            queried.append(args[-1])
+            output = (b"f" * 64 + b"  snosi-installer_20261224000001_x86-64.iso\n"
+                      + b"c" * 64 + b" *snosi-installer_20261226000100_x86-64.iso\n")
+        return subprocess.CompletedProcess(args, 0, output, b"")
 
-    monkeypatch.setattr(qa, "image_info", inspect)
-    monkeypatch.setattr(observer, "urlopen", lambda *_a, **_kw: io.BytesIO(
-        b"f" * 64 + b"  snosi-installer_20261224000001_x86-64.iso\n"
-        + b"c" * 64 + b" *snosi-installer_20261226000100_x86-64.iso\n"))
+    def forbidden_network(*_a, **_kw):
+        pytest.fail("live network access in offline transport test")
+
+    monkeypatch.setattr(qa.subprocess, "run", command)
+    monkeypatch.setattr("socket.socket.connect", forbidden_network)
     candidate = observer.manifest({"from": a, "to": b}, qa)
-    assert queried == [f"{observer.REPO}@{d}" for d in (a, b)]
+    assert queried == [*(f"docker://{observer.REPO}@{d}" for d in (a, b)), index_url]
     assert candidate["target_ref"] == candidate["version_tag_n_plus_1"] == observer.REPO + ":20261226000002"
     assert candidate["iso_sha256"] == "c" * 64 and candidate["rollback_hold"] is True
     with pytest.raises(qa.GateError, match="rollback_hold_manifest"):
         qa.normalize(dict(candidate, target_ref=observer.REPO + ":qa-control"))
 
 
-@pytest.mark.parametrize("fault", [None, "canceled", "restaged", "updater-failed"])
-def test_rollback_attempt_checks_pending_state_after_the_updater(qa, monkeypatch, fault):
+@pytest.mark.parametrize("fault,reason", [(None, None), ("canceled", "rollback_hold"), ("restaged", "rollback_hold"),
+                                           ("pre-fix", "rollback_updater"), ("already-running", "rollback_hold"),
+                                           ("no-op", "rollback_hold"), ("no-namespace", "rollback_isolation")])
+def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp_path, monkeypatch, fault, reason):
     m = manifest()
     m["target_ref"] = m["version_tag_n_plus_1"]
     a, b = [m[k].split("@")[-1] for k in ("image_n", "image_n_plus_1")]
@@ -170,20 +182,37 @@ def test_rollback_attempt_checks_pending_state_after_the_updater(qa, monkeypatch
         after["status"]["staged"] = {"image": {"imageDigest": b}}
     responses = iter([before, after])
     monkeypatch.setattr(qa, "guest_status", lambda: next(responses))
+    receipt = tmp_path / "update-check"
+    receipt.write_text("outcome=rollback-queued\n")  # stale receipt must not count
+    monkeypatch.setitem(qa.GUEST_PATHS, "update_check", receipt)
     calls = []
 
     def command(args, code, timeout):
         calls.append((args, timeout))
-        if fault == "updater-failed":
+        if args[-1] == "/usr/bin/true":
+            if fault == "no-namespace":
+                raise qa.GateError(code)
+            return
+        assert args[-1] == "/usr/libexec/bootc-update-stage"
+        assert not receipt.exists()
+        # Before snosi#1500 the stager pulls first, then exits successfully with
+        # 'current' when the followed tag is already booted. Without registry
+        # access it fails that pull. Neither case is a rollback hold.
+        if fault == "pre-fix" and args[:3] == ["unshare", "--net", "--"]:
             raise qa.GateError(code)
+        if fault != "no-op":
+            outcome = "current" if fault in ("pre-fix", "already-running") else "rollback-queued"
+            receipt.write_text(f"outcome={outcome}\n")
 
     monkeypatch.setattr(qa, "guest_command", command)
-    if fault:
-        with pytest.raises(qa.GateError, match="rollback_(hold|updater)"):
+    if reason:
+        with pytest.raises(qa.GateError, match=f"^{reason}$"):
             qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], lambda _: 42)
     else:
         qa.challenge_queued_rollback(b.split(":")[-1], a.split(":")[-1], lambda _: 42)
-    assert calls == [(["/usr/libexec/bootc-update-stage"], 42)]
+    isolate = ["unshare", "--net", "--"]
+    assert calls == [(isolate + ["/usr/bin/true"], 42)] + (
+        [] if fault == "no-namespace" else [(isolate + ["/usr/libexec/bootc-update-stage"], 42)])
 
 
 @pytest.mark.parametrize("summary,raw_phase,checks,expected", [
@@ -192,6 +221,7 @@ def test_rollback_attempt_checks_pending_state_after_the_updater(qa, monkeypatch
     ("PASS: verified_five_fresh_boots", "Succeeded", True, "NO ANSWER"),
     ("FAILED: rollback_updater;vm_left=private", "Failed", False, "FAIL"),
     ("FAILED: result unavailable", "Failed", False, "NO ANSWER"),
+    ("FAILED: preflight_mismatch:oci_assembly", "Failed", False, "NO ANSWER"),
     ("BLOCKED: manifest_unavailable", "Failed", False, "NO ANSWER"),
 ])
 def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path, summary, raw_phase, checks, expected):
@@ -200,8 +230,9 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     name = "sup-" + "b" * 32
     t0, t1, t2 = "2026-12-26T00:00:00Z", "2026-12-26T00:10:00Z", "2026-12-26T00:20:00Z"
     record = {"from": digest("a"), "to": digest("b"), "observed": t0, "started": t1, "workflow": name}
+    step = "prepare" if "preflight_mismatch" in summary else "rollback"
     node = {"templateName": "run", "type": "Pod", "phase": raw_phase, "outputs": {"parameters": [
-        {"name": "result", "value": summary}, {"name": "upgrade-step", "value": "rollback"},
+        {"name": "result", "value": summary}, {"name": "upgrade-step", "value": step},
         {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
         {"name": "checks", "value": "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES) if checks else ""},
     ]}}
@@ -219,8 +250,7 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     assert collector.upgrade_reports(state, [w], now)[0]["answer"] == "NO ANSWER"
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": reports}))
-    assert alert.alert_upgrades(path, now) == int(expected == "FAIL")
-    assert alert.alert_upgrades(path, now + timedelta(hours=2)) == 0
+    assert alert.main([str(path), "--snow-upgrade-alerts"], now=now + timedelta(hours=30)) == int(expected == "FAIL")
 
 
 def test_cleanup_scopes_incus_to_exact_workflow_id(tmp_path, monkeypatch):
@@ -269,7 +299,7 @@ def test_deliberate_proof_failure_is_published_without_an_observation(tmp_path):
     assert (proof["answer"], proof["step"], proof["reason"]) == ("FAIL", "rollback", "rollback_updater")
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": [proof]}))
-    assert alert.alert_upgrades(path, now) == 1
+    assert alert.alert_upgrades(path) == 1
     # A label alone is not enough to treat a generic manual run as this proof.
     workflow["spec"]["entrypoint"] = "run"
     assert collector.upgrade_reports("", [workflow], now) == []
@@ -282,3 +312,86 @@ def test_pages_already_scheduled_read_only_freshness_job_is_the_alert():
     assert alert["if"] == "github.event_name == 'schedule'"
     assert freshness["permissions"] == {"contents": "read"}
     assert pages["jobs"]["deploy"]["needs"] == "build"
+
+
+def test_alert_stays_red_until_a_newer_conclusive_pass(tmp_path, capsys):
+    alert = module(ROOT / "scripts/check_runs_freshness.py")
+    old = {"fromDigest": digest("a"), "toDigest": digest("b"), "finished": poll("b", 1)[0],
+           "answer": "FAIL", "step": "rollback", "reason": "rollback_hold"}
+    unknown = dict(old, answer="NO ANSWER", finished=poll("c", 2)[0])
+    passed = dict(old, answer="PASS", finished=poll("d", 3)[0], step=None, reason=None)
+    path = tmp_path / "runs.json"
+    path.write_text(json.dumps({"snowUpgrades": [unknown, old]}))
+    delayed = alert.parse_time(old["finished"]) + timedelta(days=2)
+    assert alert.main([str(path), "--snow-upgrade-alerts"], now=delayed) == 1
+    assert "Snow upgrade FAIL at rollback: rollback_hold" in capsys.readouterr().err
+    path.write_text(json.dumps({"snowUpgrades": [old, passed, unknown]}))
+    assert alert.main([str(path), "--snow-upgrade-alerts"], now=delayed) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_preclaim_failure_is_published_and_does_not_poison_candidate(observer, state, monkeypatch):
+    objects, posted = [poll_workflow("a", 0)], []
+
+    def get(path, method="GET", body=None):
+        assert path == observer.WF
+        if method == "GET":
+            return 200, {"items": objects}
+        name = body["metadata"]["name"]
+        posted.append(name)
+        if any(w["metadata"].get("name") == name for w in objects):
+            return 409, {}
+        objects.append(body)
+        return 201, body
+
+    monkeypatch.setattr(observer, "get", get)
+    monkeypatch.setattr(observer, "mutate", lambda change: change(state))
+    observer.reconcile(observer.when(poll("a", 0)[0]))
+    objects.append(poll_workflow("b", 3))
+    observer.reconcile(observer.when(poll("b", 3)[0]))
+    worker = objects[-1]
+    worker["status"] = {"phase": "Failed", "finishedAt": poll("b", 4)[0], "nodes": {
+        "run": {"templateName": "run", "type": "Pod", "outputs": {"parameters": [
+            {"name": "result", "value": "BLOCKED: packages_unavailable"},
+        ]}},
+    }}
+    observer.reconcile(observer.when(poll("b", 5)[0]))
+    now = observer.when(poll("b", 22)[0])
+    observer.reconcile(now)
+    name = worker["metadata"]["name"]
+    assert posted == [name] and state["pending"] is None and state["seen"] == []
+    collector = module(ROOT / "scripts/collect_runs.py")
+    raw = json.dumps({"data": {"queue": json.dumps(state)}})
+    failed = collector.upgrade_reports(raw, objects[-1:], now)[0]
+    assert (failed["answer"], failed["reason"], failed["workflow"]) == ("NO ANSWER", "packages_unavailable", name)
+    assert (failed["fromDigest"], failed["toDigest"]) == (digest("a"), digest("b"))
+    assert failed["finished"] == worker["status"]["finishedAt"]
+    assert failed["started"] is None and failed["runSeconds"] is None
+    # A new observed edge to the same digest can now be claimed once, not twice.
+    objects += [poll_workflow("a", 21), poll_workflow("b", 22)]
+    objects[-1]["metadata"]["uid"] = "d" * 32
+    observer.reconcile(now)
+    new_name = objects[-1]["metadata"]["name"]
+    assert new_name != name
+    assert observer.claim(new_name, now)["to"] == digest("b")
+    assert observer.claim(new_name, now) is None and observer.claim(name, now) is None
+    assert state["seen"] == [digest("b")]
+
+
+@pytest.mark.parametrize("step,phase_count,verdict", [("boot-n-plus-1", 2, "FAIL"), ("boot-n", 4, "FAIL"),
+                                                      ("boot-n-plus-1", 0, "NO ANSWER"), ("installed-n", 0, "NO ANSWER")])
+def test_boot_failure_report_requires_an_attested_n_in_the_same_run(step, phase_count, verdict):
+    collector = module(ROOT / "scripts/collect_runs.py")
+    ended = poll("c", 6)[0]
+    checks = "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES[:phase_count])
+    record = {"from": digest("a"), "to": digest("b"), "observed": poll("b", 3)[0]}
+    workflow = {"metadata": {"name": "sup-" + "b" * 32}, "status": {"finishedAt": ended, "phase": "Failed",
+        "nodes": {"run": {"templateName": "run", "type": "Pod", "phase": "Failed",
+                          "outputs": {"parameters": [
+                              {"name": "result", "value": "FAILED: guest_did_not_boot"},
+                              {"name": "upgrade-step", "value": step},
+                              {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
+                              {"name": "checks", "value": checks},
+                          ]}}}}}
+    result = collector.upgrade_report(record, workflow, collector.utc(ended))
+    assert (result["answer"], result["step"]) == (verdict, step if verdict == "FAIL" else None)

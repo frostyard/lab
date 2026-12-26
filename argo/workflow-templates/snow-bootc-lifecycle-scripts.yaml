@@ -15,6 +15,7 @@ data:
     VM=""
     INITIALIZED=0
     STEP=prepare
+    REFERENCE_BOOT=0
     INSTALLER_ATTACHED=0
     STATE=FAILED
     REASON=setup
@@ -408,6 +409,18 @@ data:
       info=$(timeout 30 incus info "$VM" 2>/dev/null) || return 1
       grep -qx 'Status: STOPPED' <<<"$info"
     }
+    missing_boot_record() {
+      local reason="$1"
+      # The serial slice excludes previous boots. A missing record by itself
+      # is inconclusive, even if Incus reports STOPPED. Require a boot failure
+      # on this boot's console and an already attested baseline in this VM.
+      if [[ "$UPGRADE_MODE" != manual && "$REFERENCE_BOOT" == 1 &&
+            "$STEP" =~ ^(boot-n-plus-1|rollback|boot-n)$ ]] &&
+         LC_ALL=C grep -aEq '(^|\][[:blank:]]+)(Kernel panic - not syncing:|No bootable device)' "$WORK/serial"; then
+        fail guest_did_not_boot
+      fi
+      blocked "$reason"
+    }
     await() {
       local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=0
       while (( SECONDS < end )); do
@@ -441,7 +454,7 @@ data:
           case "$code" in
             updater|rollback_action) fail guest_action_failed;;
             rollback_updater|rollback_hold) fail "$code";;
-            rollback_timeout) blocked "$code";;
+            rollback_timeout|rollback_isolation) blocked "$code";;
             booted_image|rollback_image|stage_outcome)
               [[ "$UPGRADE_MODE" == manual ]] && blocked guest_probe_error_observed
               fail "$code";;
@@ -604,11 +617,11 @@ data:
         # (run-snow-bootc-lifecycle-5g2w5). Take exactly one more full pass,
         # with the same error and record checks, then stop now instead of
         # waiting out the whole phase window.
-        if [[ "$final" == 1 ]]; then blocked guest_stopped_without_record; fi
+        if [[ "$final" == 1 ]]; then missing_boot_record guest_stopped_without_record; fi
         if [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then final=1; continue; fi
         sleep 5
       done
-      blocked phase_timeout
+      missing_boot_record phase_timeout
     }
     # All injected strings are fixed or canonical manifest fields encoded as
     # data. No manifest text is evaluated as a shell program on the host.
@@ -1451,6 +1464,7 @@ data:
           [[ "$seen_boot_ids" != *":$prior:"* ]] || fail reused_boot_id
           seen_boot_ids+="$prior:"
           printf 'phase=%s boot_id=%s kernel=%s fsverity_errors=%s lockdown=%s cmdline_lockdown=%s spec_transport=%s\n' "$phase" "$prior" "$kernel" "$fsverity" "$lockdown" "$cmdline_lockdown" "$spec_transport" >> "$OUT/checks.txt"
+          if [[ "$phase" == installed-n ]]; then REFERENCE_BOOT=1; fi
           # lab#174: the kept lines of this phase, one per line, bounded at 32.
           # The command line is separate best-effort evidence; it never shapes checks.txt.
           sed -n '7,$p' "$WORK/boot-id" \
@@ -2988,8 +3002,22 @@ data:
             require(status["status"].get("rollbackQueued") is True and
                     (current, staged, old) == (booted, None, rollback), "rollback_hold")
             if attempt == 0:
-                guest_command(["/usr/libexec/bootc-update-stage"], "rollback_updater",
+                # Both tags stay immutable. With no route to the registry, an
+                # updater that tries to pull before honoring the rollback fails
+                # even when the followed tag happens to be the running image.
+                isolate = ["unshare", "--net", "--"]
+                guest_command(isolate + ["/usr/bin/true"], "rollback_isolation",
+                              timeout=action_timeout("rollback_isolation"))
+                receipt = GUEST_PATHS["update_check"]
+                receipt.unlink(missing_ok=True)
+                guest_command(isolate + ["/usr/libexec/bootc-update-stage"], "rollback_updater",
                               timeout=action_timeout("rollback_updater"))
+                try:
+                    with receipt.open("rb") as stream:
+                        outcomes = [line for line in stream.read(4096).splitlines() if line.startswith(b"outcome=")]
+                except OSError as exc:
+                    raise GateError("rollback_hold") from exc
+                require(outcomes == [b"outcome=rollback-queued"], "rollback_hold")
 
 
     def status_uki_paths(status):
@@ -6826,7 +6854,6 @@ data:
     import sys
     from datetime import datetime, timedelta, timezone
     from pathlib import Path
-    from urllib.request import urlopen
 
     CM = "/api/v1/namespaces/argo/configmaps"
     WF = "/apis/argoproj.io/v1alpha1/namespaces/argo/workflows"
@@ -6837,6 +6864,8 @@ data:
     QUEUE_LIMIT = timedelta(hours=18)
     DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
     NAME = re.compile(r"sup-[0-9a-f]{32}")
+    TERMINAL = ("Succeeded", "Failed", "Error")
+    DISPATCH_REASONS = ("packages_unavailable", "claim_unavailable", "nothing_waiting")
 
 
     def iso_time(now):
@@ -6980,26 +7009,58 @@ data:
         return result["items"]
 
 
+    def dispatch_failure(record, workflow):
+        """Save the terminal dispatch outcome without marking its digest attempted."""
+        record["reason"] = "worker failed before claim"
+        record["failedDispatch"] = workflow["metadata"]["name"]
+        record["dispatchFinished"] = workflow["status"].get("finishedAt")
+        for node in (workflow.get("status", {}).get("nodes") or {}).values():
+            if node.get("templateName") != "run" or node.get("type") != "Pod":
+                continue
+            for param in (node.get("outputs") or {}).get("parameters", []):
+                summary = param.get("value") or ""
+                if param["name"] != "result" or not summary.startswith("BLOCKED: "):
+                    continue
+                code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
+                if code in DISPATCH_REASONS:
+                    record["reason"] = code
+                elif code.startswith("tool_unavailable:"):
+                    record["reason"] = "worker tools unavailable"
+
+
     def reconcile(now):
         workflows = read_workflows()
         polls = list(observations(workflows))
 
         def update(state):
+            claimed = {r.get("workflow") for r in state["records"]}
+            workers = {w["metadata"]["name"]: w for w in workflows
+                       if w["metadata"].get("labels", {}).get("snosi.io/trigger") == WORKER
+                       and w["metadata"]["name"] not in claimed}
+            pending = state["pending"]
+            if pending:
+                attempt = workers.get("sup-" + pending["id"])
+                if attempt and attempt.get("status", {}).get("phase") in TERMINAL:
+                    dispatch_failure(pending, attempt)
+                    state["pending"] = None
             observe(state, polls, now)
-            if state["pending"]:
-                return state["pending"]["id"], {r.get("workflow") for r in state["records"]}
+            if not state["pending"]:
+                return
+            request = worker(state["pending"]["id"])
+            attempt = workers.get(request["metadata"]["name"])
+            if attempt and attempt.get("status", {}).get("phase") in TERMINAL:
+                dispatch_failure(state["pending"], attempt)
+                state["pending"] = None
+                return
+            if any(w.get("status", {}).get("phase") not in TERMINAL for w in workers.values()):
+                return  # One unclaimed waiter; it will use the latest pair.
+            return request
 
-        selected = mutate(lambda state: with_pending(state, update))
-        if not selected:
-            return
-        uid, claimed = selected
-        if any(w["metadata"].get("labels", {}).get("snosi.io/trigger") == WORKER
-               and w["metadata"]["name"] not in claimed
-               and w.get("status", {}).get("phase") not in ("Succeeded", "Failed", "Error") for w in workflows):
-            return  # One waiter, not bound to a candidate until it holds the semaphore.
-        code, _ = get(WF, "POST", worker(uid))
-        if code not in (201, 409):
-            raise RuntimeError("cannot create lifecycle worker")
+        request = mutate(lambda state: with_pending(state, update))
+        if request:
+            code, _ = get(WF, "POST", request)
+            if code not in (201, 409):
+                raise RuntimeError("cannot create lifecycle worker")
 
 
     def claim(name, now, polls=()):
@@ -7039,8 +7100,8 @@ data:
         # This is discovery, not trust. qa.preflight authenticates the index,
         # hashes and embedded keys, cosign signatures and both immutable tags
         # *before* using any media. URLs are built only from fixed roots and digits.
-        with urlopen(qa.ISO_BASE + "SHA256SUMS", timeout=30) as stream:
-            entries = stream.read(1_048_577)
+        entries = qa.inspect(["curl", "-fsSL", "--max-time", "60", "--max-filesize", "1048576",
+                              qa.ISO_BASE + "SHA256SUMS"], "iso_index_discovery")
         if len(entries) > 1_048_576:
             raise ValueError("ISO index exceeds limit")
         versions = re.findall(rb"(?m)^([a-f0-9]{64}) [ *]snosi-installer_([0-9]{14})_x86-64\.iso$", entries)

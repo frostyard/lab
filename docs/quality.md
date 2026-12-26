@@ -414,14 +414,16 @@ effort. The one check is the lifecycle record shape: a malformed
 `fsverity_lines` field fails the record like any other malformed field
 (`phase_mismatch`), because then the guest probe itself is not trustworthy. Kernel logs are only read, as above.
 
-## Manual Snow bootc lifecycle evidence
+## Snow bootc lifecycle evidence
 
 The [manual Snow bootc WorkflowTemplate](../argo/workflow-templates/run-snow-bootc-lifecycle.yaml)
 accepts explicit public `manifest-json` and optional `keep-vm-on-failure`
 (default `false`); the exact fields, trust pins,
 operator-controlled N+1 target tag and submission interface are in the
-[spec](specs/bootc-lifecycle-lane.md). It is not scheduled, not a
-release gate. Its first manual main-lane PASS (`run-snow-bootc-lifecycle-tbjnp`,
+[spec](specs/bootc-lifecycle-lane.md). The manual entrypoint is not scheduled.
+A separate advisory entrypoint reuses the lane for consecutive Snow `latest`
+digests observed by the poller; its results and alert do not gate releases.
+The first manual main-lane PASS (`run-snow-bootc-lifecycle-tbjnp`,
 2026-10-26) is recorded in the
 [run plan](https://github.com/frostyard/lab/blob/cc3e68a4d51b346f05182ab565aa43a0e8ed34af/docs/plans/2026-10-26-snow-bootc-lifecycle-run.md#result-2026-10-26-pass). The manifest field
 `product` (`snow`, `floe`, `snowfield` or `sundog`) selects the image

@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Use the same curl transport for ISO index discovery as for verification; test the invoked transport, not a stubbed response from a different client.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

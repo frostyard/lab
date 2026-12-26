@@ -661,7 +661,7 @@ def test_floe_five_phase_chain_rejects_reused_boot_identity(floe_world, qa, tmp_
 def test_floe_guest_probe_emits_a_floe_record_and_checks_the_floe_policy(floe_world, qa, tmp_path, monkeypatch, phase):
     # The guest runs the same probe: the policy check takes the Floe repository.
     snow.test_guest_stage_probes_and_emits_allowlisted_single_record(
-        qa, tmp_path, monkeypatch, phase, snow.CLEAN_JOURNAL, 0)
+        qa, tmp_path, monkeypatch, phase, None, snow.CLEAN_JOURNAL, 0)
 
 
 def test_guest_refuses_a_policy_that_does_not_sign_floe(floe_world, qa, tmp_path, monkeypatch):
@@ -670,7 +670,7 @@ def test_guest_refuses_a_policy_that_does_not_sign_floe(floe_world, qa, tmp_path
     monkeypatch.setattr(snow, "SHIPPED_POLICY", policy)
     with pytest.raises(qa.GateError, match="^policy$"):
         snow.test_guest_stage_probes_and_emits_allowlisted_single_record(
-            qa, tmp_path, monkeypatch, "stage", snow.CLEAN_JOURNAL, 0)
+            qa, tmp_path, monkeypatch, "stage", None, snow.CLEAN_JOURNAL, 0)
 
 
 # 7. One full mocked run.sh pass.

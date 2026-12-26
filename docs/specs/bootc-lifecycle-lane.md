@@ -441,7 +441,9 @@ and candidate digest before a VM can start. A newer poll cannot cancel a claim
 or a VM. A claim is not retried for the same candidate, even if its result is
 missing. Keep the ConfigMap across upgrades and restores: its digest ledger
 is independent of Workflow retention and stops accepting work if it fills.
-A pair that waits 18 hours expires without a VM.
+A pair that waits 18 hours expires without a VM. If its worker exits before
+claiming it, record the worker's pre-claim failure as `NO ANSWER` instead of
+leaving the pair waiting. This does not mark the candidate attempted.
 
 The automatic manifest uses the two digest-pinned images, their immutable
 trixie tags and a versioned ISO from the signed index. The lookup selects
@@ -449,10 +451,13 @@ inputs; the existing signed ISO, key, image and tag checks still run before
 VM creation. The mode adds a Snow-only manifest key `"rollback_hold": true`.
 It requires the immutable N+1 target and excludes the optional probe modes.
 In the rollback boot the guest queues the rollback, checks both deployments,
-runs the shipped updater, and requires `rollbackQueued` and no staged update
-both before and after that attempt. The next boot still has to attest N and
-show no staged update or further queued rollback. Guest commands, including the updater, use local time
-budgets. No part of this path writes to the registry.
+runs the shipped updater in a network namespace with no registry route, and
+requires a fresh `outcome=rollback-queued` receipt. An older updater that
+tries to pull first cannot report success just because it already runs the
+followed version. `rollbackQueued` must remain set with no staged update
+through that attempt. The next boot must attest N with no staged update or
+further queued rollback. Guest commands have bounded time budgets. No part
+of this path writes to the registry.
 
 Automatic and proof runs force VM retention off. The runner tears down the VM;
 a separate finalizer retries and confirms absence using the exact instance name
@@ -464,22 +469,26 @@ poll running.
 
 In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
 and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`
-with a specific step, or `NO ANSWER` with a reason. A normal smoke result, a
-missing guest record, a timeout, and an Argo workflow phase alone cannot pass
-the upgrade. The existing scheduled Pages freshness job is red for a confirmed
-FAIL finished in the preceding two hours; manual or push Pages runs do not
-alert on it and Pages deployment does not depend on freshness.
+with a specific step, or `NO ANSWER` with a reason. A later boot failure
+observed on the fresh console (for example, a kernel panic) is `FAIL` at that
+boot step after N has been attested. An unverified preflight, missing guest
+record without positive failure evidence, or lab timeout is `NO ANSWER`.
+Neither smoke nor the Argo workflow phase establishes upgrade success.
+The scheduled Pages freshness job is red while the newest published conclusive
+verdict is `FAIL`, independent of schedule gaps. Manual or push Pages runs
+do not send this alert, and Pages deployment does not depend on freshness.
 
 ### Maintainer-only deliberate failure after merge
 
-Prepare a signed Snow candidate that still boots but whose
-`/usr/libexec/bootc-update-stage` returns nonzero. Publish it under its immutable
+Prepare a signed Snow candidate that still boots but whose shipped
+`/usr/libexec/bootc-update-stage` returns nonzero on the queued-rollback
+challenge. Publish it under its immutable
 version tag only, with no `latest`, `forky` or other user-followed alias. Use a
 reviewed public `MANIFEST_FILE` as above with a working N, that candidate's
 exact digest and immutable target, and `"rollback_hold": true`. Submit once
 with the approved lab operator context:
 
-```sh
+```bash
 test -s "${MANIFEST_FILE:?set MANIFEST_FILE}" &&
   argo submit --namespace argo --from workflowtemplate/run-snow-bootc-lifecycle \
     --entrypoint proof --name sup-proof-rollback --labels snosi.io/trigger=snow-upgrade-proof \
@@ -487,8 +496,9 @@ test -s "${MANIFEST_FILE:?set MANIFEST_FILE}" &&
 ```
 
 The proof should reach the rollback challenge, report `FAIL` at `rollback`,
-remove the VM and make the next scheduled freshness job red. A failure before
-that point does not prove the intended challenge. No live outcome is implied
+remove the VM and make the scheduled freshness job red once published, while
+it is the newest conclusive verdict. A failure before that point does not
+prove the intended challenge. No live outcome is implied
 by the offline tests.
 
 ## References

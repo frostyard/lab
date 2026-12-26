@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "The scheduled Pages alert must not rely on a short completion-time window. Keep alerting on the newest published conclusive failure until a newer conclusive pass.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

@@ -51,8 +51,12 @@ minutes old; 6 hours is 2 missed poll cycles and the age at which the
 dashboard already calls poll evidence stale
 ([ADR-0011](../adr/0011-product-poll-qa-evidence-is-rostered-and-fresh.md)).
 The job does not block the deploy: a red `freshness` check with a green
-deploy means the site is up and its data is stale.
-It checks the published data, not lane health: each publish run records
+deploy can mean the site is up with stale data or with a reported Snow upgrade
+failure. On scheduled runs the job also reads `snowUpgrades` from the same feed.
+It alerts while the newest published conclusive verdict is `FAIL`, even if
+GitHub runs the schedule late. A `NO ANSWER` neither raises nor clears the
+alert. See the [Snow lifecycle spec](../specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves).
+The run-age check reads published data, not lane health: each publish run records
 itself, so the data stays fresh while the publisher runs even if every poll
 stops; the dashboard's per-poll staleness rule covers the lanes.
 
