@@ -258,7 +258,7 @@ UPGRADE_PHASES = ("installed-n", "stage", "boot-n-plus-1", "rollback", "boot-n")
 UPGRADE_NO_ANSWERS = {
     "waiting", "superseded", "queue timeout", "nothing to compare with", "registry-unavailable",
     "already tested or attempted", "result pending", "packages_unavailable", "claim_unavailable",
-    "nothing_waiting", "worker failed before claim", "worker tools unavailable",
+    "nothing_waiting", "upgrade_suspended", "worker failed before claim", "worker tools unavailable",
 }
 
 

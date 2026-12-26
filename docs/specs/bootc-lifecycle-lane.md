@@ -131,9 +131,10 @@ and its hash, verifies signed OCI images with the pinned cosign key and checks
 version/tag mapping. Each image must carry one of the listed bootc
 secure-assembly labels, `bootc-1.16.8-storage-digest-v1`,
 `bootc-1.17.1-storage-digest-v1`, `bootc-1.17.3-storage-digest-v1`, or
-`bootc-1.17.4-storage-digest-v1` (forky test images), or
-`bootc-1.17.5-storage-digest-v1`, and
-preflight records the observed label for N and N+1, so an N to N+1 run may cross a bootc version. The disposable
+`bootc-1.17.4-storage-digest-v1` (forky test images). Only observed and proof
+runs also accept `bootc-1.17.5-storage-digest-v1`; manual runs and the standalone
+preflight keep the same allowlist. Preflight records the observed label for N
+and N+1, so an N to N+1 run may cross a bootc version. The disposable
 installer VM then checks the Firn hash and narrow Firn v2 recipe validation
 before install (validator only, not full installed compatibility). Installed
 guest checks enforce the shipped signature policy (reject by default; every
@@ -462,9 +463,14 @@ Automatic and proof runs force VM retention off. The runner tears down the VM;
 a separate finalizer retries and confirms absence using the exact instance name
 and the workflow UID recorded at creation. If Incus is unreachable or the
 workflow is force-terminated, check the finalizer and inspect the reported
-instance before removing it. Suspend `snow-latest-upgrade` in Git to stop new
-observations and submissions without terminating a running VM. Leave the smoke
-poll running.
+instance before removing it. Set `spec.suspend: true` in
+[`manifests/snow-latest-upgrade.yaml`](../../manifests/snow-latest-upgrade.yaml)
+to stop scheduling new observer runs. An observer already running may finish
+and submit a worker, but queued automatic workers read the live suspend switch
+after acquiring the VM slot, before claiming the pair. If suspended or unable
+to read the switch, they exit without claiming a digest or creating a VM. This
+does not cancel automatic runs that already passed the check, manual or proof
+runs, or the smoke poll.
 
 In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
 and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`

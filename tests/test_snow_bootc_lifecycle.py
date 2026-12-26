@@ -605,6 +605,28 @@ def test_preflight_rejects_an_unlisted_assembly_label(qa, tmp_path, monkeypatch,
     assert not checked.exists()
 
 
+@pytest.mark.parametrize("mode,hold", [(None, False), (None, True), ("observed", True), ("proof", True)])
+def test_preflight_1_17_5_assembly_requires_explicit_upgrade_mode(qa, tmp_path, monkeypatch, capsys, mode, hold):
+    m = preflight_manifest()
+    if hold:
+        m.update(rollback_hold=True, target_ref=m["version_tag_n_plus_1"])
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_bytes(qa.canonical(m))
+    checked = tmp_path / "checks.json"
+    assembly = "bootc-1.17.5-storage-digest-v1"
+    monkeypatch.setattr(qa.subprocess, "run", lambda args, **kwargs: fake_inspector(
+        args, m, None, assembly_n_plus_1=assembly, **kwargs))
+    command = ["preflight", str(manifest_file), str(checked)]
+    if mode is None:
+        assert qa.main(command) == 1
+        assert capsys.readouterr().err.strip() == "qa_failed:oci_assembly"
+        assert not checked.exists()
+    else:
+        assert qa.main(command + [mode]) == 0
+        assert json.loads(checked.read_text())["assembly_n_plus_1"] == assembly
+        qa.tag(m, "before-stage", checked)
+
+
 def test_signed_index_subkey_accepts_pinned_primary(qa, tmp_path, monkeypatch):
     m = manifest()
     m.update(index_key_sha256=hashlib.sha256(b"index-key").hexdigest(),
@@ -3232,10 +3254,10 @@ UPGRADE_ACTION_ERRORS = {
 }
 
 
-@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record", "upgrade_observed", "upgrade_proof", "upgrade_broken_proof", "upgrade_stopped_then_reports", "upgrade_console_truncated", *UPGRADE_TIMEOUTS, *UPGRADE_ACTION_ERRORS])
+@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record", "upgrade_observed", "upgrade_suspended", "upgrade_proof", "upgrade_broken_proof", "upgrade_stopped_then_reports", "upgrade_console_truncated", *UPGRADE_TIMEOUTS, *UPGRADE_ACTION_ERRORS])
 def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario):
     upgrade = scenario.startswith("upgrade_")
-    entrypoint = "observed" if scenario in ("upgrade_observed", "upgrade_candidate_unknown_console") else "proof"
+    entrypoint = "observed" if scenario in ("upgrade_observed", "upgrade_suspended", "upgrade_candidate_unknown_console") else "proof"
     name = "sup-" + "a" * 32 if entrypoint == "observed" else "sup-proof-rollback"
     uid = "00000000-1111-2222-3333-444444444444"
     script = source_data()["run.sh"]
@@ -3282,6 +3304,22 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         else:
             sys.exit(1)
     '''))
+    if scenario == "upgrade_suspended":
+        # Run the real claim command; only the Kubernetes request is replaced.
+        cron_manifest = SOURCE.parents[2] / "manifests/snow-latest-upgrade.yaml"
+        cron = yaml.safe_load(cron_manifest.read_text())
+        cron["spec"]["suspend"] = True
+        (tmp_path / "cron.json").write_text(json.dumps(cron))
+        observer = source_data()["snow-upgrade.py"]
+        api = textwrap.dedent(f"""\
+            def get(path, method="GET", body=None):
+                assert method == "GET" and body is None
+                assert path == "/apis/argoproj.io/v1alpha1/namespaces/argo/cronworkflows/snow-latest-upgrade"
+                with Path({str(tmp_path / 'events')!r}).open('a') as out:
+                    out.write('read suspend\\n')
+                return 200, json.loads(Path({str(tmp_path / 'cron.json')!r}).read_text())
+            """)
+        (tmp_path / "snow-upgrade.py").write_text(re.sub(r"(?ms)^def get\(.*?(?=^def mutate\()", lambda _: api + "\n\n", observer))
     # Mock orchestration only: synthetic serial/phase output cannot prove a
     # real guest or systemd boot. The unit specifier seam is tested separately.
     (tmp_path / "qa.py").write_text(textwrap.dedent('''
@@ -3295,6 +3333,8 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             Path(sys.argv[3]).write_text(json.dumps(m, sort_keys=True, separators=(',', ':')))
             print(hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest())
         elif cmd == 'preflight':
+            mode = os.environ.get('UPGRADE_MODE', 'manual')
+            assert sys.argv[4:] == ([] if mode == 'manual' else [mode])
             log('preflight')
             Path(sys.argv[3]).write_text(json.dumps({'tags': {}, 'firn_sha256': 'f' * 64}))
         elif cmd == 'tag':
@@ -3556,6 +3596,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         templates = {t["name"]: t for t in template["spec"]["templates"]}
         step = templates[entrypoint]["steps"][0][0]
         assert step["template"] == "run"
+        assert templates["run"]["synchronization"]["semaphores"][0]["configMapKeyRef"]["key"] == "snosi-vm-qa"
         parameters = {p["name"]: p["value"] for p in step["arguments"]["parameters"]}
         mode_env = next(e["value"] for e in templates["run"]["container"]["env"] if e["name"] == "UPGRADE_MODE")
         assert mode_env == "{{inputs.parameters.upgrade-mode}}"
@@ -3576,6 +3617,13 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         env['KEEP_VM_ON_FAILURE'] = 'true'
     result = subprocess.run(['bash', str(tmp_path / 'run.sh')], env=env, capture_output=True, timeout=40)
     events = (tmp_path / 'events').read_text().splitlines()
+    if scenario == "upgrade_suspended":
+        assert events == ["apt update", "apt install", "read suspend"]
+        assert result.returncode == 1
+        out = tmp_path / "results"
+        assert (out / "result-summary.txt").read_text().strip() == "BLOCKED: upgrade_suspended"
+        assert not (out / "upgrade-pair.txt").exists()
+        return
     assert events.index('apt update') < events.index('apt install') < events.index('preflight')
     assert events.index('preflight') < next(i for i, e in enumerate(events) if e.startswith('incus init'))
     assert any(e.startswith('incus delete --force') for e in events) is not (

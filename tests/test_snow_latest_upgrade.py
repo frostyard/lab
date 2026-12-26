@@ -26,10 +26,17 @@ def module(path):
 
 
 @pytest.fixture
-def observer(tmp_path):
+def observer(tmp_path, monkeypatch):
     path = tmp_path / "observer.py"
     path.write_text(SCRIPTS["snow-upgrade.py"])
-    return module(path)
+    observer = module(path)
+
+    def get(path):
+        assert path == observer.CRON
+        return 200, {"spec": {"suspend": False}}
+
+    monkeypatch.setattr(observer, "get", get)
+    return observer
 
 
 @pytest.fixture
@@ -56,13 +63,13 @@ def test_queue_uses_previous_observation_and_only_latest_waits(observer, state, 
     assert state["pending"] == "c" * 32
     monkeypatch.setattr(observer, "mutate", lambda change: change(state))
     worker = "sup-" + "b" * 32  # worker originally queued when B was waiting
-    claimed = observer.claim(worker, now + timedelta(hours=6, minutes=5))
+    claimed = observer.claim(worker, now + timedelta(hours=6, minutes=5), polls=())
     assert (claimed["from"], claimed["to"], claimed["workflow"]) == (digest("b"), digest("c"), worker)
     assert state["pending"] is None and state["seen"] == [digest("c")]
     observer.with_pending(state, lambda s: observer.observe(s, [poll("d", 9), poll("c", 12)], now + timedelta(hours=12)))
     assert state["records"][-1]["reason"] == "already tested or attempted"
     assert state["pending"] is None and claimed["reason"] == "result pending"
-    assert observer.claim(worker, now + timedelta(hours=12)) is None
+    assert observer.claim(worker, now + timedelta(hours=12), polls=()) is None
 
 
 def test_registry_failure_does_not_replace_baseline_and_expired_pair_cannot_claim(observer, state, monkeypatch):
@@ -73,7 +80,7 @@ def test_registry_failure_does_not_replace_baseline_and_expired_pair_cannot_clai
     assert state["records"][1]["reason"] == "registry-unavailable"
     assert state["records"][2]["from"] == digest("a")
     monkeypatch.setattr(observer, "mutate", lambda change: change(state))
-    assert observer.claim("sup-" + "c" * 32, now + timedelta(hours=24)) is None
+    assert observer.claim("sup-" + "c" * 32, now + timedelta(hours=24), polls=()) is None
     assert state["records"][-1]["reason"] == "queue timeout"
 
 
@@ -89,8 +96,12 @@ def test_reconcile_uses_current_identity_and_only_starts_fixed_worker(observer, 
     t = poll_workflow("a", 0)
     second = poll_workflow("b", 3)
     objects, created = [t], []
+    suspend = False
 
     def get(path, method="GET", body=None):
+        if path == observer.CRON:
+            assert method == "GET" and body is None
+            return 200, {"spec": {"suspend": suspend}}
         assert path == observer.WF
         if method == "POST":
             created.append(body)
@@ -110,6 +121,19 @@ def test_reconcile_uses_current_identity_and_only_starts_fixed_worker(observer, 
     assert set(spec) == {"serviceAccountName", "workflowTemplateRef", "entrypoint", "onExit", "activeDeadlineSeconds"}
     assert spec["entrypoint"] == "observed" and spec["serviceAccountName"] == "argo"
     assert state["last"] == digest("b")  # includes the observed digest despite failed smoke
+    # The worker was dispatched before suspension but only now got the slot.
+    before = copy.deepcopy(state)
+    suspend = True
+    with pytest.raises(observer.UpgradeSuspended):
+        observer.claim(created[0]["metadata"]["name"], observer.when(poll("b", 4)[0]))
+    assert state == before  # the candidate was not claimed or marked attempted
+
+
+def test_worker_cannot_claim_if_the_suspend_switch_is_unavailable(observer, monkeypatch):
+    monkeypatch.setattr(observer, "get", lambda path: (404, {}))
+    monkeypatch.setattr(observer, "mutate", lambda _: pytest.fail("claimed without reading the switch"))
+    with pytest.raises(RuntimeError, match="cannot read upgrade suspend switch"):
+        observer.claim("sup-" + "b" * 32, observer.when(poll("b", 3)[0]), polls=())
 
 
 def test_claim_retries_with_a_fresh_resource_version(observer, monkeypatch):
@@ -120,6 +144,8 @@ def test_claim_retries_with_a_fresh_resource_version(observer, monkeypatch):
     patched = []
 
     def get(path, method="GET", body=None):
+        if path == observer.CRON:
+            return 200, {"spec": {"suspend": False}}
         assert path == observer.CM + "/" + observer.STATE
         if method == "GET":
             item = next(polls)
@@ -129,7 +155,7 @@ def test_claim_retries_with_a_fresh_resource_version(observer, monkeypatch):
         return (409 if len(patched) == 1 else 200), {}
 
     monkeypatch.setattr(observer, "get", get)
-    claimed = observer.claim("sup-" + "b" * 32, observer.when(poll("c", 6)[0]))
+    claimed = observer.claim("sup-" + "b" * 32, observer.when(poll("c", 6)[0]), polls=())
     assert [p["metadata"]["resourceVersion"] for p in patched] == ["1", "2"]
     assert claimed["to"] == digest("c")
     assert json.loads(patched[-1]["data"]["queue"])["seen"] == [digest("c")]
@@ -368,6 +394,8 @@ def test_preclaim_failure_is_published_and_does_not_poison_candidate(observer, s
     objects, posted = [poll_workflow("a", 0)], []
 
     def get(path, method="GET", body=None):
+        if path == observer.CRON:
+            return 200, {"spec": {"suspend": False}}
         assert path == observer.WF
         if method == "GET":
             return 200, {"items": objects}

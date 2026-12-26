@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Read the live observer suspend switch after a queued worker gets the VM slot and before it claims a pair. Limit the new bootc assembly to explicit observed and proof preflight modes, keeping manual and standalone preflight on their original allowlist.",
+  "evidence": "Blocking review of 7b609e5e",
+  "promoted_to": ""
+}

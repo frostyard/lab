@@ -253,7 +253,11 @@ data:
       command -v "$tool" >/dev/null 2>&1 || blocked "tool_unavailable:$tool"
     done
     if [[ "$UPGRADE_MODE" == observed ]]; then
-      python3 /opt/snow-qa/snow-upgrade.py claim "$WORKFLOW_NAME" > "$WORK/request.json" || blocked claim_unavailable
+      # Argo has granted the VM slot. The claim checks the observer's live suspend switch.
+      python3 /opt/snow-qa/snow-upgrade.py claim "$WORKFLOW_NAME" > "$WORK/request.json" || {
+        [[ $? != 3 ]] || blocked upgrade_suspended
+        blocked claim_unavailable
+      }
       [[ -s "$WORK/request.json" ]] || blocked nothing_waiting
       python3 /opt/snow-qa/snow-upgrade.py manifest "$WORK/request.json" > "$WORK/input.json" || blocked manifest_unavailable
     else
@@ -277,7 +281,9 @@ data:
       fail manifest_invalid:manifest_fields
     fi
     persist "$WORK/hash" "$EVIDENCE/manifest-sha256.txt" || fail evidence_write
-    if ! python3 /opt/snow-qa/qa.py preflight "$WORK/normalized.json" "$WORK/checks.json" > /dev/null 2> "$WORK/preflight-error"; then
+    preflight_mode=()
+    [[ "$UPGRADE_MODE" == manual ]] || preflight_mode=("$UPGRADE_MODE")
+    if ! python3 /opt/snow-qa/qa.py preflight "$WORK/normalized.json" "$WORK/checks.json" "${preflight_mode[@]}" > /dev/null 2> "$WORK/preflight-error"; then
       code=$(qa_code "$WORK/preflight-error") || code=unparsed
       case "$code" in
         trust_material_missing|download|iso_download|registry_inspect)
@@ -1786,7 +1792,8 @@ data:
     SNOSI_COMMIT = "39cf19887547f83200866e94e5753888706b49fa"
     # Snosi derives this label from the bootc version, so N and N+1 may differ.
     ASSEMBLIES = ("bootc-1.16.8-storage-digest-v1", "bootc-1.17.1-storage-digest-v1", "bootc-1.17.3-storage-digest-v1",
-                  "bootc-1.17.4-storage-digest-v1", "bootc-1.17.5-storage-digest-v1")
+                  "bootc-1.17.4-storage-digest-v1")
+    UPGRADE_ASSEMBLIES = ASSEMBLIES + ("bootc-1.17.5-storage-digest-v1",)
     FIELDS = set("family product iso_url iso_sha256 iso_version image_n version_n version_tag_n image_n_plus_1 version_n_plus_1 version_tag_n_plus_1 target_ref snosi_commit index_key_sha256 cosign_key_sha256 mok_cert_sha256 trust_fingerprint secureboot encryption timeouts".split())
     CHECK_FIELDS = set("manifest_sha256 timestamp version_n version_n_plus_1 digest_n digest_n_plus_1 assembly_n assembly_n_plus_1 snosi_commit iso_sha256 firn_sha256 firn_provenance firn_compatibility index_key_sha256 cosign_key_sha256 mok_cert_sha256 tags".split())
     LIMITS = {"iso_boot": 1800, "install": 7200, "installed_boot": 1800,
@@ -2235,8 +2242,9 @@ data:
 
     def check_state(m, data):
         require(type(data) is dict and set(data) == CHECK_FIELDS, "checks_state")
-        require(type(data["assembly_n"]) is str and data["assembly_n"] in ASSEMBLIES and
-                type(data["assembly_n_plus_1"]) is str and data["assembly_n_plus_1"] in ASSEMBLIES,
+        allowed = UPGRADE_ASSEMBLIES if m.get("rollback_hold") else ASSEMBLIES
+        require(type(data["assembly_n"]) is str and data["assembly_n"] in allowed and
+                type(data["assembly_n_plus_1"]) is str and data["assembly_n_plus_1"] in allowed,
                 "checks_state")
         expected = {"manifest_sha256": sha(canonical(m)), "version_n": m["version_n"],
                     "version_n_plus_1": m["version_n_plus_1"],
@@ -2274,8 +2282,10 @@ data:
             os.close(directory)
 
 
-    def preflight(m, checks_path):
+    def preflight(m, checks_path, mode="manual"):
         normalize(m)
+        require(mode == "manual" or (mode in ("observed", "proof") and m.get("rollback_hold")), "usage")
+        allowed = ASSEMBLIES if mode == "manual" else UPGRADE_ASSEMBLIES
         base = "https://raw.githubusercontent.com/frostyard/snosi/" + m["snosi_commit"] + "/"
         key = fetch(base + "shared/native-ab/keys/import-pubring.gpg", "trust_material_missing")
         cosign = fetch(base + "cosign.pub", "trust_material_missing")
@@ -2328,7 +2338,7 @@ data:
                 labels = info.get("Labels")
                 require(type(labels) is dict and labels.get("org.opencontainers.image.version") == version, "oci_version")
                 assembly = labels.get("io.snosi.bootc.secureboot-assembly")
-                require(type(assembly) is str and assembly in ASSEMBLIES, "oci_assembly")
+                require(type(assembly) is str and assembly in allowed, "oci_assembly")
                 assemblies[which] = assembly
                 require(labels.get("io.snosi.bootc.secureboot-capable") == "true", "oci_capability")
         resolve(m["version_tag_n"], m["image_n"].rsplit(":", 1)[-1])
@@ -4501,8 +4511,8 @@ data:
                 m = load(argv[1])
                 save(argv[2], m)
                 print(sha(canonical(m)))
-            elif argv[0] == "preflight" and len(argv) == 3:
-                preflight(load(argv[1], frozen=True), argv[2])
+            elif argv[0] == "preflight" and len(argv) in (3, 4):
+                preflight(load(argv[1], frozen=True), argv[2], *argv[3:])
             elif argv[0] == "tag" and len(argv) == 4:
                 tag(load(argv[1], frozen=True), argv[2], argv[3])
             elif argv[0] == "phase" and len(argv) == 7:
@@ -6936,6 +6946,7 @@ data:
 
     CM = "/api/v1/namespaces/argo/configmaps"
     WF = "/apis/argoproj.io/v1alpha1/namespaces/argo/workflows"
+    CRON = "/apis/argoproj.io/v1alpha1/namespaces/argo/cronworkflows/snow-latest-upgrade"
     STATE = "snow-latest-upgrade-state"  # runtime state, not an Argo CD object
     POLL = "image-poll-snow-latest"
     WORKER = "snow-upgrade-worker"
@@ -6944,7 +6955,11 @@ data:
     DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
     NAME = re.compile(r"sup-[0-9a-f]{32}")
     TERMINAL = ("Succeeded", "Failed", "Error")
-    DISPATCH_REASONS = ("packages_unavailable", "claim_unavailable", "nothing_waiting")
+    DISPATCH_REASONS = ("packages_unavailable", "claim_unavailable", "nothing_waiting", "upgrade_suspended")
+
+
+    class UpgradeSuspended(Exception):
+        pass
 
 
     def iso_time(now):
@@ -7142,9 +7157,19 @@ data:
                 raise RuntimeError("cannot create lifecycle worker")
 
 
-    def claim(name, now, polls=()):
+    def claim(name, now, polls=None):
         if not NAME.fullmatch(name):
             raise ValueError("invalid lifecycle worker name")
+        status, cron = get(CRON)
+        if status != 200:
+            raise RuntimeError("cannot read upgrade suspend switch")
+        suspend = cron["spec"].get("suspend", False)
+        if suspend is True:
+            raise UpgradeSuspended
+        if suspend is not False:
+            raise ValueError("invalid upgrade suspend switch")
+        if polls is None:
+            polls = list(observations(read_workflows()))
 
         def take(state):
             if any(r.get("workflow") == name for r in state["records"]):
@@ -7206,7 +7231,7 @@ data:
             if action == "reconcile":
                 reconcile(now)
             elif action == "claim":
-                record = claim(args[0], now, list(observations(read_workflows())))
+                record = claim(args[0], now)
                 if record:
                     print(json.dumps(record))
             elif action == "manifest":
@@ -7214,6 +7239,8 @@ data:
                 print(json.dumps(manifest(json.loads(Path(args[0]).read_text()), qa)))
             else:
                 raise ValueError("unknown action")
+        except UpgradeSuspended:
+            sys.exit(3)
         except Exception as err:
             # No raw Kubernetes/registry response, credentials or URLs in logs.
             print(f"Snow upgrade {action}: {type(err).__name__}", file=sys.stderr)
