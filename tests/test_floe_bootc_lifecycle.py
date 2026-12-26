@@ -284,7 +284,7 @@ def test_floe_sysext_manifest_uses_the_floe_repository(qa):
         qa.normalize(m)
 
 
-# 2b. Forky test images (snosi ADR-0038): tag forky-<version>, bootc 1.17.4.
+# 2b. Forky test images (snosi ADR-0038): tag forky-<version>.
 
 def forky_tags(m, n, n_plus_1):
     m.update(version_tag_n=f"{FLOE}:{n}{m['version_n']}",
@@ -554,18 +554,19 @@ def forky_inspector(m, catalog, assembly_n, assembly_n_plus_1):
     return inspector
 
 
+@pytest.mark.parametrize("assembly_n_plus_1", ["bootc-1.17.4-storage-digest-v1", "bootc-1.17.5-storage-digest-v1"])
 @pytest.mark.parametrize("n, n_plus_1", [("forky-", "forky-"), ("", "forky-")])
-def test_preflight_accepts_forky_tags_and_the_1_17_4_assembly(qa, tmp_path, monkeypatch, n, n_plus_1):
-    # A trixie N (bootc 1.17.3) to forky N+1 (bootc 1.17.4) update crosses both.
+def test_preflight_accepts_forky_tags_and_listed_assemblies(qa, tmp_path, monkeypatch, n, n_plus_1, assembly_n_plus_1):
+    # N and N+1 can differ in both Debian suite and bootc version.
     m = forky_tags(floe_preflight_manifest(), n, n_plus_1)
     assembly_n = "bootc-1.17.4-storage-digest-v1" if n else "bootc-1.17.3-storage-digest-v1"
     monkeypatch.setattr(qa.subprocess, "run", forky_inspector(
-        m, floe_catalog(), assembly_n, "bootc-1.17.4-storage-digest-v1"))
+        m, floe_catalog(), assembly_n, assembly_n_plus_1))
     checks = tmp_path / "checks.json"
     qa.preflight(m, checks)
     data = json.loads(checks.read_text())
     assert data["assembly_n"] == assembly_n
-    assert data["assembly_n_plus_1"] == "bootc-1.17.4-storage-digest-v1"
+    assert data["assembly_n_plus_1"] == assembly_n_plus_1
     qa.check_state(m, data)
 
 
