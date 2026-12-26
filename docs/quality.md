@@ -555,9 +555,9 @@ N+1 early. The composefs spec rule for the staged and booted deployments has no
 live proof here. A manual install or boot with no authenticated record and no
 explicit guest failure is `BLOCKED`. The [observed Snow upgrade and proof
 verdicts](specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves)
-judge a missing later boot differently after N has reported. Missing tools,
-publication, lab access, or a trustworthy console cannot establish a product
-failure. `FAILED` is nonzero for a present but malformed or contradictory
+use the full reporting deadline and check VM reachability independently of
+the bounded console. For manual runs, missing tools, publication, lab access,
+or a trustworthy console cannot establish a product failure. `FAILED` is nonzero for a present but malformed or contradictory
 `SNOW_QA_V1` record, an explicit
 `SNOW_INSTALL_FAILED` marker, another observed mismatch/action failure or
 cleanup failure. A capture error cannot validate a partial serial snapshot;

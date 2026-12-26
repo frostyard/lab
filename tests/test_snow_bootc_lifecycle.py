@@ -1411,7 +1411,8 @@ def test_host_waits_bounded_for_guest_shutdown_and_never_force_stops_between_pha
     assert 'fail guest_stop' not in script
     assert re.search(r'shutdown_budget=\$\(python3 -c .*\["timeouts"\]\["reboot"\]\).*\|\| fail manifest_read', loop)
     assert "shutdown_end=$((SECONDS + shutdown_budget + 150))" in loop
-    assert re.search(r"until vm_stopped; do\n\s+\(\( SECONDS < shutdown_end \)\) \|\| fail guest_shutdown\n\s+sleep 5\n\s+done", loop)
+    shutdown_wait = loop.split("until vm_stopped; do", 1)[1].split("\n  done", 1)[0]
+    assert re.search(r"if \(\( SECONDS >= shutdown_end \)\); then\n.*?fail guest_shutdown\n\s+fi\n\s+sleep 5", shutdown_wait, re.S)
     assert "while true" not in loop and "while :" not in loop
     # The wait follows the accepted record and precedes the next phase's baseline snapshot.
     assert loop.index("qa.py phase") < loop.index("until vm_stopped")
@@ -3204,32 +3205,26 @@ def test_runner_failure_never_initializes_vm_and_does_not_expose_inputs(tmp_path
     assert (tmp_path / "results/result-summary.txt").read_text().strip() == expected
 
 
-# OVMF and dracut text: docs/roadmap.md blockers 19 and 21. The unlock
-# prompt is on ttyS0 in ADR-0015, with no line feed while it awaits input.
-UPGRADE_BOOT_FAILURES = {
-    "upgrade_candidate_panic": ("boot-n-plus-1", "[    0.955701] Kernel panic - not syncing: VFS: Unable to mount root fs\r\n", "kernel_panic"),
-    "upgrade_candidate_ovmf": ("boot-n-plus-1", "\x1b[2J\x1b[01;01HBdsDxe: No bootable option or device was found.\r\n", "firmware"),
-    "upgrade_rollback_ovmf": ("boot-n", "BdsDxe: No bootable option or device was found.\r\n", "firmware"),
-    "upgrade_rollback_emergency": ("boot-n", "[   42.072] dracut: Warning: Entering emergency mode. Exit the shell to continue.\r\n", "emergency_mode"),
-    "upgrade_rollback_passphrase": ("boot-n", "\rPlease enter passphrase for disk root: (press TAB for no echo)", "passphrase_prompt"),
-    "upgrade_candidate_unknown_console": ("boot-n-plus-1", "New init path stalled at step 17\r\n", None),
-    "upgrade_rollback_silent": ("boot-n", "", None),
-    "upgrade_no_record": ("boot-n-plus-1", "guest stopped with no verifier record\r\n", None),
+UPGRADE_TIMEOUTS = {
+    "upgrade_starting_image_silent": ("installed-n", "", "phase_timeout"),
+    "upgrade_candidate_unknown_console": ("boot-n-plus-1", "New init path stalled at step 17\r\n", "phase_timeout"),
+    "upgrade_rollback_silent": ("boot-n", "", "phase_timeout"),
+    "upgrade_lost_vm": ("boot-n-plus-1", "Cached console output\r\n", "boot_observation_unavailable"),
+    "upgrade_lost_console": ("boot-n-plus-1", "", "phase_timeout"),
 }
-UPGRADE_WAIT_DEADLINE = ("upgrade_rollback_passphrase", "upgrade_candidate_unknown_console", "upgrade_rollback_silent", "upgrade_lost_vm")
-UPGRADE_UNOBSERVABLE = {"upgrade_lost_vm": "boot_observation_unavailable", "upgrade_lost_console": "serial_capture"}
-UPGRADE_BLOCKED_ACTIONS = {
+UPGRADE_ACTION_ERRORS = {
     "upgrade_stage_timeout": ("stage", "guest_action_timeout"),
     "upgrade_rollback_timeout": ("rollback", "guest_action_timeout"),
     "upgrade_stage_network": ("stage", "updater_network"),
     "upgrade_rollback_registry": ("rollback", "updater_registry"),
+    "upgrade_unknown_error": ("rollback", "new_guest_check"),
 }
 
 
-@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record", "upgrade_observed", "upgrade_proof", "upgrade_broken_proof", *UPGRADE_BOOT_FAILURES, *UPGRADE_UNOBSERVABLE, *UPGRADE_BLOCKED_ACTIONS])
+@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record", "upgrade_observed", "upgrade_proof", "upgrade_broken_proof", "upgrade_stopped_then_reports", "upgrade_console_truncated", *UPGRADE_TIMEOUTS, *UPGRADE_ACTION_ERRORS])
 def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario):
     upgrade = scenario.startswith("upgrade_")
-    entrypoint = "observed" if scenario in ("upgrade_observed", "upgrade_candidate_panic", "upgrade_no_record", "upgrade_candidate_unknown_console") else "proof"
+    entrypoint = "observed" if scenario in ("upgrade_observed", "upgrade_candidate_unknown_console") else "proof"
     name = "sup-" + "a" * 32 if entrypoint == "observed" else "sup-proof-rollback"
     uid = "00000000-1111-2222-3333-444444444444"
     script = source_data()["run.sh"]
@@ -3251,7 +3246,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         script = script.replace('end=$((SECONDS + $2))', 'end=$((SECONDS + 1))')
         assert 'shutdown_end=$((SECONDS + shutdown_budget + 150))' in script
         script = script.replace('shutdown_end=$((SECONDS + shutdown_budget + 150))', 'shutdown_end=$((SECONDS + 1))')
-    if scenario in UPGRADE_WAIT_DEADLINE:
+    if scenario in UPGRADE_TIMEOUTS:
         # Keep the real await loop, shortening only these mocked boot windows.
         local = 'end=$((SECONDS + $2)) final=""'
         assert local in script
@@ -3441,6 +3436,13 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             if os.environ['SCENARIO'] in ('cumulative_reset', 'console_reset_each_start', 'reset_twice', 'reset_then_truncate', 'empty_then_reset') and count >= 2:
                 if os.environ['SCENARIO'] != 'cumulative_reset' or count == 3:
                     previous = b''  # Incus 7: a new console log at each start.
+            if os.environ['SCENARIO'] == 'upgrade_console_truncated' and count == 4:
+                previous = b'X' * 1048577 + b'\\n'
+            if os.environ['SCENARIO'] == 'upgrade_stopped_then_reports' and count == 4:
+                reads = int((root / 'reads').read_text()) + 1 if (root / 'reads').exists() else 1
+                (root / 'reads').write_text(str(reads))
+                if reads < 3:
+                    sys.stdout.buffer.write(previous); sys.exit(0)
             if os.environ['SCENARIO'] == 'installer_restart' and count == 1:
                 # The ISO boot restarts QEMU early (firmware reset): the log starts over.
                 reads = int((root / 'reads').read_text()) + 1 if (root / 'reads').exists() else 1
@@ -3504,7 +3506,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             if os.environ['SCENARIO'] in ('stopped_without_record', 'final_read_record', 'final_read_error',
                                           'final_read_conflict', 'final_read_fresh_record') and count == 3:
                 running = False   # powered off before the host captured anything
-            if str(count) == os.environ.get('BOOT_FAILURE_STOPPED_COUNT'):
+            if os.environ['SCENARIO'] == 'upgrade_stopped_then_reports' and count == 4:
                 running = False
             print('Name: ' + args[1]); print('Status: ' + ('RUNNING' if running else 'STOPPED'))
         elif args[0] == 'delete' and os.environ['SCENARIO'] in ('stage_teardown', 'teardown', 'blocked_teardown'):
@@ -3553,17 +3555,11 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             assert step["hooks"]["exit"]["template"] == "cleanup-upgrade"
         env.update(UPGRADE_MODE=parameters["upgrade-mode"], WORKFLOW_UID=uid, WORKFLOW_NAME=name,
                    MANIFEST_JSON="" if entrypoint == "observed" else json.dumps(m))
-    if scenario in UPGRADE_BOOT_FAILURES:
-        failed_phase, console, _ = UPGRADE_BOOT_FAILURES[scenario]
+    if scenario in UPGRADE_TIMEOUTS:
+        failed_phase, console, _ = UPGRADE_TIMEOUTS[scenario]
         env.update(BOOT_FAILURE_PHASE=failed_phase, BOOT_FAILURE_CONSOLE=console)
-        if scenario not in UPGRADE_WAIT_DEADLINE:
-            env['BOOT_FAILURE_STOPPED_COUNT'] = str(PHASES.index(failed_phase) + 2)
-    if scenario in UPGRADE_UNOBSERVABLE:
-        # Incus may still return a cached console even after the VM is gone.
-        env.update(BOOT_FAILURE_PHASE="boot-n-plus-1",
-                   BOOT_FAILURE_CONSOLE="BdsDxe: No bootable option or device was found.\r\n")
-    if scenario in UPGRADE_BLOCKED_ACTIONS:
-        failed_phase, code = UPGRADE_BLOCKED_ACTIONS[scenario]
+    if scenario in UPGRADE_ACTION_ERRORS:
+        failed_phase, code = UPGRADE_ACTION_ERRORS[scenario]
         env.update(ACTION_FAILURE_PHASE=failed_phase, ACTION_FAILURE_CODE=code)
     if scenario in ('stage_keep', 'iso_add_partial_keep', 'iso_add_partial_detach_failed'):
         env['KEEP_VM_ON_FAILURE'] = 'true'
@@ -3582,12 +3578,10 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         assert f'user.snow-upgrade={uid}' in json.loads((tmp_path / 'init-args').read_text())
         assert (results / 'upgrade-pair.txt').read_text().strip() == f'sha256:{N} sha256:{NEXT}'
         summary = (results / 'result-summary.txt').read_text().strip()
-        expected = {key: ("FAILED: guest_did_not_boot" + (":" + diagnosis if diagnosis else ""), phase, PHASES.index(phase))
-                    for key, (phase, _, diagnosis) in UPGRADE_BOOT_FAILURES.items()}
-        expected.update({key: (f"BLOCKED: {code}", phase, PHASES.index(phase))
-                         for key, (phase, code) in UPGRADE_BLOCKED_ACTIONS.items()})
-        expected.update({key: (f"BLOCKED: {code}", "boot-n-plus-1", 2)
-                         for key, code in UPGRADE_UNOBSERVABLE.items()})
+        expected = {key: (f"FAILED: {code}", phase, PHASES.index(phase))
+                    for key, (phase, _, code) in UPGRADE_TIMEOUTS.items()}
+        expected.update({key: (f"FAILED: {code}", phase, PHASES.index(phase))
+                         for key, (phase, code) in UPGRADE_ACTION_ERRORS.items()})
         expected["upgrade_broken_proof"] = ("FAILED: rollback_updater", "rollback", 3)
         outcome, step_name, count = expected.get(scenario, ("PASS: verified_rollback_hold", "boot-n", 5))
         assert summary == outcome
@@ -5368,7 +5362,7 @@ def test_run_serial_joins_the_kernel_chunks_before_any_parser():
     script = run_script()
     body = re.search(r"(?ms)^serial\(\) \{\n.*?^\}\n", script).group()
     join = ('python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel"'
-            ' 2>/dev/null || blocked channel_lineage')
+            ' 2>/dev/null || serial_error channel_lineage')
     assert join in body
     # After the slice is written, and before the phase parsers read it.
     assert body.index('Path(sys.argv[5]).write_bytes(new)') < body.index(join)

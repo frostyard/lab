@@ -468,16 +468,22 @@ poll running.
 
 In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
 and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`
-with a specific step, or `NO ANSWER` with a reason. Once N boots and reports
-in that VM, a later N+1 or rollback boot that does not report by its deadline
-is `FAIL` at that step (`guest_did_not_boot`, meaning it did not come up).
-An earlier stop without a report also fails if the VM and console remain
-observable. Known firmware errors, kernel panics, emergency mode, and LUKS
-prompts add a bounded diagnosis but are not required for the verdict. The
-lane does not answer a LUKS prompt: it tests unattended TPM unlock.
-If the runner cannot still observe the VM and console from outside, the
-result is `NO ANSWER`. So are an unproven N or preflight, a guest action
-timeout, and the updater's `network` or `registry` error classes.
+with a specific step, or `NO ANSWER` with a reason. The collector applies
+this decision table to the runner's observations for the matching digest pair:
+
+| Observation | Verdict |
+| --- | --- |
+| The old image never reports by its deadline. | `NO ANSWER`: the starting image did not come up. |
+| The VM, lab host, or network is unavailable as seen from outside, or the updater reports a registry or network error. | `NO ANSWER` with that reason. |
+| After the old image reported in this VM, the new image does not report within its full time, reports a different digest, or the update step fails. | `FAIL` with the step. |
+| During rollback, the old image does not come back in time, another digest runs, the rollback action or hold challenge fails, or an update is still staged at the end. | `FAIL` with the step. |
+| Every step reports the expected digest and the run completes. | `PASS`. |
+| Anything else. | `NO ANSWER` with the raw code, when present. |
+
+A `STOPPED` observation does not shorten the report deadline. Console snapshots
+are cut off at 1 MiB; a console read or parse error is not itself a verdict.
+At the deadline the runner checks VM reachability separately from console access.
+The lane does not answer a LUKS prompt: it tests unattended TPM unlock.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
 The scheduled Pages freshness job is red while the newest published conclusive
 verdict is `FAIL`, independent of schedule gaps. Manual or push Pages runs

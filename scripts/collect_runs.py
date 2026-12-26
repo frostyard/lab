@@ -255,10 +255,6 @@ def rollup(runs: list[dict]) -> list[dict]:
 
 
 UPGRADE_PHASES = ("installed-n", "stage", "boot-n-plus-1", "rollback", "boot-n")
-UPGRADE_FAILURES = {
-    "guest_action_failed", "rollback_updater", "rollback_hold", "booted_image", "staged_image",
-    "rollback_image", "stage_outcome", "fsverity_errors",
-}
 UPGRADE_NO_ANSWERS = {
     "waiting", "superseded", "queue timeout", "nothing to compare with", "registry-unavailable",
     "already tested or attempted", "result pending", "packages_unavailable", "claim_unavailable",
@@ -287,6 +283,56 @@ def upgrade_result_code(summary: str) -> str | None:
     return None
 
 
+def upgrade_verdict(record: dict, status: dict, now: datetime) -> tuple[str, str | None, str | None]:
+    """Apply the Scheduled Snow upgrade decision table to the runner's observations."""
+    reason = record.get("reason")
+    if not status:
+        if reason == "waiting" and now - utc(record["observed"]) >= timedelta(hours=18):
+            reason = "queue timeout"
+        if reason == "result pending":
+            reason = "missing workflow"
+        return "NO ANSWER", None, reason if reason in UPGRADE_NO_ANSWERS or reason == "missing workflow" else "missing result"
+
+    # Never read a wrapper or cleanup node as if it were the runner.
+    nodes = [n for n in (status.get("nodes") or {}).values()
+             if n.get("templateName") == "run" and n.get("type") == "Pod"]
+    if utc(status.get("finishedAt")):
+        if len(nodes) == 1:
+            node = nodes[0]
+            summary = output_param(node, "result") or ""
+            step = output_param(node, "upgrade-step")
+            old, new = record.get("from"), record.get("to")
+            pair_matches = old and new and output_param(node, "upgrade-pair") == f"{old} {new}"
+            checks = output_param(node, "checks") or ""
+            phases = tuple(re.findall(r"(?m)^phase=([a-z0-9+-]+) boot_id=", checks))
+            kind, _, raw = summary.partition(": ")
+            code = upgrade_result_code(raw)
+            if summary == "PASS: verified_rollback_hold":
+                if pair_matches and phases == UPGRADE_PHASES and status.get("phase") == node.get("phase") == "Succeeded":
+                    return "PASS", None, None
+                if status.get("phase") in ("Failed", "Error"):
+                    return "NO ANSWER", None, "workflow did not confirm cleanup"
+            if kind in ("FAILED", "BLOCKED") and code:
+                if pair_matches and step in UPGRADE_PHASES and node.get("phase") == "Failed":
+                    if phases == UPGRADE_PHASES[:UPGRADE_PHASES.index(step)]:
+                        if step == "installed-n" and code == "phase_timeout":
+                            return "NO ANSWER", None, "the starting image did not come up"
+                        if phases and (code in ("phase_timeout", "booted_digest") or code in {
+                            "stage": {"updater", "guest_action_timeout", "stage_outcome", "stage_marker", "staged_image"},
+                            "rollback": {"rollback_action", "guest_action_timeout", "rollback_updater", "rollback_hold"},
+                            "boot-n": {"staged_image", "rollback_hold"},
+                        }.get(step, ())):
+                            return "FAIL", step, code
+                return "NO ANSWER", None, code
+        messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]
+        if status.get("phase") in ("Failed", "Error") and any("deadline" in m.lower() for m in messages):
+            return "NO ANSWER", None, "run timeout"
+        return "NO ANSWER", None, "missing result"
+    if now - utc(record["observed"]) >= timedelta(hours=36):
+        return "NO ANSWER", None, "run timeout"
+    return "NO ANSWER", None, "result pending"
+
+
 def upgrade_report(record: dict, workflow: dict | None, now: datetime):
     """Export bounded verdict codes, never manifest contents or diagnostic text."""
     old, new = record.get("from"), record.get("to")
@@ -299,52 +345,12 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
         return None
     status = (workflow or {}).get("status") or {}
     finished = status.get("finishedAt")
-    result, step, reason = "NO ANSWER", None, record.get("reason")
-    if reason not in UPGRADE_NO_ANSWERS:
-        reason = "missing result"
-    if reason == "waiting" and now - utc(observed) >= timedelta(hours=18):
-        reason = "queue timeout"
-    if reason == "result pending" and not workflow:
-        reason = "missing workflow"
     failed_dispatch = record.get("failedDispatch")
     if not isinstance(failed_dispatch, str) or not re.fullmatch(r"sup-[a-f0-9]{32}", failed_dispatch):
         failed_dispatch = None
     if not workflow and failed_dispatch:
         finished = record.get("dispatchFinished")
-    if workflow and old and new:
-        # Exact main runner node only, never the wrapper/exit handler's result.
-        nodes = [n for n in (status.get("nodes") or {}).values() if n.get("templateName") == "run"
-                 and n.get("type") == "Pod"]
-        reason = "missing result" if utc(finished) else "result pending"
-        if len(nodes) == 1:
-            node = nodes[0]
-            summary = output_param(node, "result") or ""
-            run_step = output_param(node, "upgrade-step")
-            matching_pair = output_param(node, "upgrade-pair") == f"{old} {new}"
-            phases = tuple(re.findall(r"(?m)^phase=([a-z0-9+-]+) boot_id=", output_param(node, "checks") or ""))
-            if (matching_pair and utc(finished) and status.get("phase") == "Succeeded" and node.get("phase") == "Succeeded"
-                    and summary == "PASS: verified_rollback_hold" and phases == UPGRADE_PHASES):
-                result, reason = "PASS", None
-            elif summary.startswith("FAILED: ") and node.get("phase") == "Failed" and utc(finished):
-                code = upgrade_result_code(summary.removeprefix("FAILED: "))
-                if code:
-                    reason = code
-                    boot_failed = (
-                        re.fullmatch(r"guest_did_not_boot(?::(?:firmware|kernel_panic|emergency_mode|passphrase_prompt))?", code)
-                        and run_step in UPGRADE_PHASES[2:] and phases == UPGRADE_PHASES[:UPGRADE_PHASES.index(run_step)]
-                    )
-                    if matching_pair and (boot_failed or (run_step in UPGRADE_PHASES and code in UPGRADE_FAILURES)):
-                        result, step = "FAIL", run_step
-            elif summary.startswith("BLOCKED: "):
-                reason = upgrade_result_code(summary.removeprefix("BLOCKED: ")) or "proof unavailable"
-            elif summary == "PASS: verified_rollback_hold" and status.get("phase") in ("Failed", "Error"):
-                reason = "workflow did not confirm cleanup"
-        messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]
-        if result == "NO ANSWER" and (
-            status.get("phase") in ("Failed", "Error") and any("deadline" in m.lower() for m in messages)
-            or not utc(finished) and now - utc(observed) >= timedelta(hours=36)
-        ):
-            reason = "run timeout"
+    result, step, reason = upgrade_verdict(record, status, now)
     return {
         "fromDigest": old, "toDigest": new,
         "workflow": workflow["metadata"]["name"] if workflow else failed_dispatch,

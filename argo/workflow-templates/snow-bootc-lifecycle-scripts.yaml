@@ -15,7 +15,6 @@ data:
     VM=""
     INITIALIZED=0
     STEP=prepare
-    REFERENCE_BOOT=0
     INSTALLER_ATTACHED=0
     STATE=FAILED
     REASON=setup
@@ -313,6 +312,17 @@ data:
       persist "$OUT/checks.txt" "$EVIDENCE/checks.txt" || fail evidence_write
     }
     capture_serial() {
+      if [[ "${UPGRADE_MODE:-manual}" != manual ]]; then
+        # Keep a bounded tail, dropping a potentially partial first line.
+        local candidate="$WORK/serial-candidate"
+        timeout 30 incus console "$VM" --show-log 2>/dev/null | tail -c 1048577 > "$candidate" || return 1
+        if (( $(wc -c < "$candidate") > 1048576 )); then
+          sed '1d' "$candidate" > "$WORK/serial-full"
+        else
+          mv -f -- "$candidate" "$WORK/serial-full"
+        fi
+        return
+      fi
       # Byte-exact child file-size limit matches qa.py's <=1 MiB parser gate.
       # No unbounded console output is kept, persisted, or sent to pod logs.
       python3 - "$VM" "$WORK/serial-full" 2>/dev/null <<'PY'
@@ -360,8 +370,12 @@ data:
         output.write(raw)
     PY
     }
+    serial_error() {
+      [[ "$UPGRADE_MODE" != manual ]] || blocked "$1"
+      return 1
+    }
     serial() {
-      capture_serial || blocked serial_capture
+      capture_serial || { serial_error serial_capture; return 1; }
       # Three files. serial-anchor is the previous boot's log as the stopped VM
       # showed it before this start (empty for a new VM); it does not change
       # during the boot. serial-baseline is the slice offset (the anchor, or
@@ -374,9 +388,9 @@ data:
       # boot). A capture that does not contain the anchor is such a new log and
       # is searched whole. The searched bytes must never contain a nonblank
       # anchor: a changed log that still carries the previous boot's log cannot
-      # be split safely and is BLOCKED. The fresh per-phase nonce and boot ID
-      # bind every record.
-      python3 - "$WORK/serial-anchor" "$WORK/serial-baseline" "$WORK/serial-last" "$WORK/serial-full" "$WORK/serial" <<'PY' || blocked channel_lineage
+      # be split safely, so this capture is rejected. The fresh per-phase
+      # nonce and boot ID bind every record.
+      python3 - "$WORK/serial-anchor" "$WORK/serial-baseline" "$WORK/serial-last" "$WORK/serial-full" "$WORK/serial" <<'PY' || { serial_error channel_lineage; return 1; }
     import sys
     from pathlib import Path
     anchor = Path(sys.argv[1]).read_bytes()
@@ -401,7 +415,7 @@ data:
       # parser below (the await greps, the error parsers, qa.py phase and
       # sysext-phase) sees the joined lines unchanged. A failure here is a
       # broken channel, never a phase verdict.
-      python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || blocked channel_lineage
+      python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || serial_error channel_lineage
     }
     vm_stopped() {
       # Capture first: grep -q closing the pipe early must not make incus fail under pipefail.
@@ -409,38 +423,20 @@ data:
       info=$(timeout 30 incus info "$VM" 2>/dev/null) || return 1
       grep -qx 'Status: STOPPED' <<<"$info"
     }
-    upgrade_later_boot() {
-      [[ "$UPGRADE_MODE" != manual && "$REFERENCE_BOOT" == 1 &&
-         "$STEP" =~ ^(boot-n-plus-1|rollback|boot-n)$ ]]
-    }
-    missing_boot_record() {
-      local reason="$1" info diagnosis
-      upgrade_later_boot || blocked "$reason"
-      # A later guest that hasn't reported failed to come up only if we can
-      # still reach the instance from outside. serial already checked a fresh
-      # console capture on this final pass; don't rely on cached console text
-      # alone to distinguish a boot failure from a lost instance or host.
-      info=$(timeout 30 incus info "$VM" 2>/dev/null) || blocked boot_observation_unavailable
-      grep -Eq '^Status: (RUNNING|STOPPED)$' <<<"$info" || blocked boot_observation_unavailable
-      diagnosis=$(LC_ALL=C tr '\r' '\n' < "$WORK/serial" | LC_ALL=C sed -E 's/\x1b\[[0-?]*[ -/]*[@-~]//g' |
-        LC_ALL=C awk '
-          { sub(/^[[:blank:]]*\[[[:blank:]0-9.]+\][[:blank:]]*/, "") }
-          !reason && /^[[:blank:]]*Kernel panic - not syncing:/ { reason="kernel_panic" }
-          !reason && /^BdsDxe: No bootable option or device was found\.[[:blank:]]*$/ { reason="firmware" }
-          !reason && /^(dracut[^:]*:[[:blank:]]*(Warning:[[:blank:]]*)?)?(Entering emergency mode\.|You are in emergency mode\.)/ { reason="emergency_mode" }
-          !reason && /^[[:blank:]]*(🔐 )?Please enter passphrase for disk [^[:cntrl:]]+:/ { reason="passphrase_prompt" }
-          END { print reason }
-        ') || diagnosis=""
-      fail "guest_did_not_boot${diagnosis:+:$diagnosis}"
+    upgrade_vm_probe() {
+      # The console is not a reachability check. Ask Incus about the instance.
+      local info
+      info=$(timeout 30 incus info "$VM" 2>/dev/null) &&
+        grep -Eq '^Status: (RUNNING|STOPPED)$' <<<"$info" || fail boot_observation_unavailable
     }
     await() {
       local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=""
       while :; do
         if [[ -z "$final" ]] && (( SECONDS >= end )); then
-          upgrade_later_boot || blocked phase_timeout
+          [[ "$UPGRADE_MODE" != manual ]] || blocked phase_timeout
           final=phase_timeout
         fi
-      serial
+        serial || : > "$WORK/serial"
         if [[ "$needle" == SNOW_QA_V1 ]] && grep -qF 'SNOW_QA_ERR' "$WORK/serial"; then
           # Console ONLCR may append one CR. Reject extra, malformed or
           # conflicting markers rather than choosing a convenient code.
@@ -467,13 +463,11 @@ data:
     print(codes.pop().decode('ascii'))
     PY
           ) || fail phase_mismatch
+          [[ "$UPGRADE_MODE" == manual ]] || fail "$code"
           case "$code" in
             updater|rollback_action) fail guest_action_failed;;
             rollback_updater|rollback_hold) fail "$code";;
             guest_action_timeout|updater_network|updater_registry) blocked "$code";;
-            booted_image|rollback_image|stage_outcome)
-              [[ "$UPGRADE_MODE" == manual ]] && blocked guest_probe_error_observed
-              fail "$code";;
             *) blocked guest_probe_error_observed;;
           esac
         fi
@@ -629,12 +623,13 @@ data:
           fail install_failed
         fi
         if grep -qF "$needle" "$WORK/serial"; then return 0; fi
-        # The guest powered itself off with no record captured yet
-        # (run-snow-bootc-lifecycle-5g2w5). Take exactly one more full pass,
-        # with the same error and record checks, then stop now instead of
-        # waiting out the whole phase window.
-        [[ -z "$final" ]] || missing_boot_record "$final"
-        if [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then
+        # Only manual probes use STOPPED to trigger an early final read.
+        if [[ -n "$final" ]]; then
+          [[ "$UPGRADE_MODE" != manual ]] || blocked "$final"
+          upgrade_vm_probe
+          fail phase_timeout
+        fi
+        if [[ "$UPGRADE_MODE" == manual ]] && [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then
           final=guest_stopped_without_record
           continue
         fi
@@ -1276,7 +1271,7 @@ data:
       tag before-"$phase"
       # Re-snapshot the stopped instance immediately before the next boot;
       # old markers must never satisfy a fresh nonce or be fed to qa.py.
-      serial
+      serial || true
       cp -- "$WORK/serial-full" "$WORK/serial-anchor" || fail channel_baseline
       cp -- "$WORK/serial-full" "$WORK/serial-baseline" || fail channel_baseline
       cp -- "$WORK/serial-full" "$WORK/serial-last" || fail channel_baseline
@@ -1365,7 +1360,10 @@ data:
       smbios="-smbios type=11,value=io.systemd.credential.binary:systemd.extra-unit.snow-guest.service=$gb -smbios type=11,value=io.systemd.credential.binary:snow-qa.z=$qa_b64 -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target=$gd -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.bootc-update-stage.service=$td$login_credential$report_credential"
       [[ ${#smbios} -le 61440 ]] || fail smbios_size
       timeout 60 incus config set "$VM" raw.qemu="$smbios" >/dev/null 2>&1 || fail phase_injection
-      timeout 120 incus start "$VM" >/dev/null 2>&1 || fail guest_start
+      timeout 120 incus start "$VM" >/dev/null 2>&1 || {
+        [[ "$UPGRADE_MODE" == manual ]] || upgrade_vm_probe
+        fail guest_start
+      }
       case "$phase" in
         sysext-*)
           await SNOW_SYSEXT_V1 "$((budget + 300))" SNOW_SYSEXT_ERR
@@ -1460,10 +1458,8 @@ data:
           await SNOW_QA_V1 "$((budget + 300))"
           if ! python3 /opt/snow-qa/qa.py phase "$WORK/normalized.json" "$phase" "$nonce" "$prior" "$WORK/serial" "$WORK/checks.json" > "$WORK/boot-id" 2> "$WORK/phase-error"; then
             code=$(qa_code "$WORK/phase-error") || code=unparsed
-            case "${UPGRADE_MODE}:$code" in
-              observed:booted_image|proof:booted_image|observed:rollback_image|proof:rollback_image|observed:staged_image|proof:staged_image) fail "$code";;
-              *) fail phase_mismatch;;
-            esac
+            [[ "$UPGRADE_MODE" == manual ]] || fail "$code"
+            fail phase_mismatch
           fi
           [[ -s "$WORK/boot-id" ]] || fail phase_mismatch
           prior=$(head -n 1 "$WORK/boot-id")
@@ -1482,7 +1478,6 @@ data:
           [[ "$seen_boot_ids" != *":$prior:"* ]] || fail reused_boot_id
           seen_boot_ids+="$prior:"
           printf 'phase=%s boot_id=%s kernel=%s fsverity_errors=%s lockdown=%s cmdline_lockdown=%s spec_transport=%s\n' "$phase" "$prior" "$kernel" "$fsverity" "$lockdown" "$cmdline_lockdown" "$spec_transport" >> "$OUT/checks.txt"
-          if [[ "$phase" == installed-n ]]; then REFERENCE_BOOT=1; fi
           # lab#174: the kept lines of this phase, one per line, bounded at 32.
           # The command line is separate best-effort evidence; it never shapes checks.txt.
           sed -n '7,$p' "$WORK/boot-id" \
@@ -1524,7 +1519,10 @@ data:
       # on top of the manifest shutdown allowance.
       shutdown_end=$((SECONDS + shutdown_budget + 150))
       until vm_stopped; do
-        (( SECONDS < shutdown_end )) || fail guest_shutdown
+        if (( SECONDS >= shutdown_end )); then
+          [[ "$UPGRADE_MODE" == manual ]] || upgrade_vm_probe
+          fail guest_shutdown
+        fi
         sleep 5
       done
     done
@@ -2382,8 +2380,9 @@ data:
         require(record["phase"] == phase and record["nonce"] == nonce, "record_identity")
         require(boot_id_valid(record["boot_id"]) and record["boot_id"] != prior, "boot_identity")
         newer = phase in ("boot-n-plus-1", "rollback")
-        require(record["booted_digest"] == m["image_n_plus_1" if newer else "image_n"].rsplit(":", 1)[-1]
-                and record["booted_version"] == m["version_n_plus_1" if newer else "version_n"], "booted_image")
+        require(record["booted_digest"] == m["image_n_plus_1" if newer else "image_n"].rsplit(":", 1)[-1],
+                "booted_digest" if m.get("rollback_hold") else "booted_image")
+        require(record["booted_version"] == m["version_n_plus_1" if newer else "version_n"], "booted_image")
         # Firn installs with --target-imgref, so the spec names target_ref in every phase.
         # The Snow/Floe/Snowfield/Sundog updater switches the spec to containers-storage (same name).
         require(record["spec_image"] == m["target_ref"], "target_spec")
@@ -3287,8 +3286,12 @@ data:
             for token in entries.values()), "tpm_token")
         status = guest_status()
         spec, transport, booted, version, staged, rollback = status_fields(status)
-        if phase == "boot-n" and m.get("rollback_hold"):
-            require(status["status"].get("rollbackQueued", False) is False, "rollback_hold")
+        if m.get("rollback_hold"):
+            image = "image_n_plus_1" if phase in ("boot-n-plus-1", "rollback") else "image_n"
+            require(booted == m[image].rsplit(":", 1)[-1], "booted_digest")
+            if phase == "boot-n":
+                require(staged is None, "staged_image")
+                require(status["status"].get("rollbackQueued", False) is False, "rollback_hold")
         action = marker = None
         if phase == "stage":
             # Attest the pre-action N boot before invoking the shipped updater.
@@ -3297,8 +3300,11 @@ data:
             outcomes = run_updater("updater", action_timeout())
             spec, transport, booted, version, staged, rollback = status_fields(guest_status())
             require(outcomes == [b"outcome=staged"], "stage_outcome")
-            with GUEST_PATHS["update_staged"].open("rb") as source:
-                staged_marker(m, source.read(4097))
+            try:
+                with GUEST_PATHS["update_staged"].open("rb") as source:
+                    staged_marker(m, source.read(4097))
+            except OSError as exc:
+                raise GateError("stage_marker") from exc
             action, marker = "staged", m["image_n_plus_1"].rsplit(":", 1)[-1]
         elif phase == "rollback":
             require(booted == m["image_n_plus_1"].rsplit(":", 1)[-1] and version == m["version_n_plus_1"]

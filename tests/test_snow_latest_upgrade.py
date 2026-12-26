@@ -220,34 +220,48 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     assert calls == [["/usr/libexec/bootc-update-stage"]]
 
 
-@pytest.mark.parametrize("summary,raw_phase,checks,expected", [
-    ("PASS: verified_rollback_hold", "Succeeded", True, "PASS"),
-    ("PASS: verified_rollback_hold", "Succeeded", False, "NO ANSWER"),
-    ("PASS: verified_five_fresh_boots", "Succeeded", True, "NO ANSWER"),
-    ("FAILED: rollback_updater;vm_left=private", "Failed", False, "FAIL"),
-    ("FAILED: result unavailable", "Failed", False, "NO ANSWER"),
-    ("FAILED: new_guest_check;diagnostic=private", "Failed", False, "NO ANSWER"),
-    ("FAILED: cleanup_after_blocked:serial_capture;teardown_failed", "Failed", False, "NO ANSWER"),
-    ("FAILED: install_failed:firn_install:some-step:step_failed", "Failed", False, "NO ANSWER"),
-    ("FAILED: preflight_mismatch:oci_assembly", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: manifest_unavailable", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: guest_action_timeout", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: updater_network", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: updater_registry", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: boot_observation_unavailable", "Failed", False, "NO ANSWER"),
-    ("BLOCKED: serial_capture", "Failed", False, "NO ANSWER"),
+# Decision table in docs/specs/bootc-lifecycle-lane.md.
+@pytest.mark.parametrize("step,count,raw,answer,reason", [
+    ("installed-n", 0, "phase_timeout", "NO ANSWER", "the starting image did not come up"),
+    ("boot-n-plus-1", 2, "boot_observation_unavailable", "NO ANSWER", "boot_observation_unavailable"),
+    ("stage", 1, "updater_network", "NO ANSWER", "updater_network"),
+    ("rollback", 3, "updater_registry", "NO ANSWER", "updater_registry"),
+    ("boot-n-plus-1", 2, "phase_timeout", "FAIL", "phase_timeout"),
+    ("boot-n-plus-1", 2, "booted_digest", "FAIL", "booted_digest"),
+    ("stage", 1, "updater", "FAIL", "updater"),
+    ("stage", 1, "guest_action_timeout", "FAIL", "guest_action_timeout"),
+    ("stage", 1, "stage_marker", "FAIL", "stage_marker"),
+    ("rollback", 3, "phase_timeout", "FAIL", "phase_timeout"),
+    ("boot-n", 4, "phase_timeout", "FAIL", "phase_timeout"),
+    ("boot-n", 4, "booted_digest", "FAIL", "booted_digest"),
+    ("boot-n", 4, "staged_image", "FAIL", "staged_image"),
+    ("boot-n", 4, "rollback_hold", "FAIL", "rollback_hold"),
+    ("rollback", 3, "rollback_updater;vm_left=private", "FAIL", "rollback_updater"),
+    ("boot-n", 5, "verified_rollback_hold", "PASS", None),
+    ("boot-n", 4, "verified_rollback_hold", "NO ANSWER", "missing result"),
+    ("boot-n", 5, "verified_five_fresh_boots", "NO ANSWER", "missing result"),
+    ("boot-n-plus-1", 0, "phase_timeout", "NO ANSWER", "phase_timeout"),
+    ("rollback", 0, "rollback_updater", "NO ANSWER", "rollback_updater"),
+    ("boot-n-plus-1", 2, "fsverity_errors", "NO ANSWER", "fsverity_errors"),
+    ("boot-n-plus-1", 2, "new_guest_check;diagnostic=private", "NO ANSWER", "new_guest_check"),
+    ("install", 0, "install_failed:firn_install:some-step:step_failed", "NO ANSWER", "install_failed:firn_install:some-step:step_failed"),
+    ("prepare", 0, "preflight_mismatch:oci_assembly", "NO ANSWER", "preflight_mismatch:oci_assembly"),
+    ("prepare", 0, "manifest_unavailable", "NO ANSWER", "manifest_unavailable"),
+    ("rollback", 3, "result unavailable", "NO ANSWER", "missing result"),
 ])
-def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path, summary, raw_phase, checks, expected):
+def test_public_verdict_table_and_alert(tmp_path, step, count, raw, answer, reason):
+    succeeded = raw.startswith("verified_")
+    summary = ("PASS: " if succeeded else "FAILED: ") + raw
+    raw_phase = "Succeeded" if succeeded else "Failed"
     collector = module(ROOT / "scripts/collect_runs.py")
     alert = module(ROOT / "scripts/check_runs_freshness.py")
     name = "sup-" + "b" * 32
     t0, t1, t2 = "2026-12-26T00:00:00Z", "2026-12-26T00:10:00Z", "2026-12-26T00:20:00Z"
     record = {"from": digest("a"), "to": digest("b"), "observed": t0, "started": t1, "workflow": name}
-    step = "install" if "install_failed" in summary else "prepare" if "preflight_mismatch" in summary else "rollback"
     node = {"templateName": "run", "type": "Pod", "phase": raw_phase, "outputs": {"parameters": [
         {"name": "result", "value": summary}, {"name": "upgrade-step", "value": step},
         {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
-        {"name": "checks", "value": "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES) if checks else ""},
+        {"name": "checks", "value": "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES[:count])},
     ]}}
     w = {"metadata": {"name": name, "labels": {"snosi.io/trigger": "snow-upgrade-worker"}},
          "spec": {"workflowTemplateRef": {"name": "run-snow-bootc-lifecycle"}, "entrypoint": "observed"},
@@ -255,10 +269,9 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     state = json.dumps({"data": {"queue": json.dumps({"records": [record]})}})
     now = collector.utc(t2)
     reports = collector.upgrade_reports(state, [w], now)
-    assert reports[0]["answer"] == expected
-    if summary.startswith(("BLOCKED: ", "FAILED: ")):
-        code = summary.split(": ", 1)[1].split(";", 1)[0]
-        assert reports[0]["reason"] == ("missing result" if " " in code else code)
+    assert (reports[0]["answer"], reports[0]["step"], reports[0]["reason"]) == (
+        answer, step if answer == "FAIL" else None, reason,
+    )
     assert reports[0]["queueSeconds"] == reports[0]["runSeconds"] == 600
     assert (reports[0]["fromDigest"], reports[0]["toDigest"]) == (digest("a"), digest("b"))
     assert "private" not in json.dumps(reports)
@@ -266,7 +279,7 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     assert collector.upgrade_reports(state, [w], now)[0]["answer"] == "NO ANSWER"
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": reports}))
-    assert alert.main([str(path), "--snow-upgrade-alerts"], now=now + timedelta(hours=30)) == int(expected == "FAIL")
+    assert alert.main([str(path), "--snow-upgrade-alerts"], now=now + timedelta(hours=30)) == int(answer == "FAIL")
 
 
 def test_cleanup_scopes_incus_to_exact_workflow_id(tmp_path, monkeypatch):
@@ -307,7 +320,8 @@ def test_deliberate_proof_failure_is_published_without_an_observation(tmp_path):
             "templateName": "run", "type": "Pod", "phase": "Failed", "startedAt": t1,
             "outputs": {"parameters": [{"name": "result", "value": "FAILED: rollback_updater"},
                                        {"name": "upgrade-step", "value": "rollback"},
-                                       {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"}]},
+                                       {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
+                                       {"name": "checks", "value": "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES[:3])}]},
         }}},
     }
     now = collector.utc(t2)
@@ -392,27 +406,3 @@ def test_preclaim_failure_is_published_and_does_not_poison_candidate(observer, s
     assert observer.claim(new_name, now)["to"] == digest("b")
     assert observer.claim(new_name, now) is None and observer.claim(name, now) is None
     assert state["seen"] == [digest("b")]
-
-
-@pytest.mark.parametrize("step,phase_count,verdict", [("boot-n-plus-1", 2, "FAIL"), ("boot-n", 4, "FAIL"),
-                                                      ("boot-n-plus-1", 0, "NO ANSWER"), ("installed-n", 0, "NO ANSWER")])
-@pytest.mark.parametrize("code", ["guest_did_not_boot", "guest_did_not_boot:emergency_mode"])
-def test_boot_failure_report_requires_an_attested_n_in_the_same_run(tmp_path, step, phase_count, verdict, code):
-    collector = module(ROOT / "scripts/collect_runs.py")
-    ended = poll("c", 6)[0]
-    checks = "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES[:phase_count])
-    record = {"from": digest("a"), "to": digest("b"), "observed": poll("b", 3)[0]}
-    workflow = {"metadata": {"name": "sup-" + "b" * 32}, "status": {"finishedAt": ended, "phase": "Failed",
-        "nodes": {"run": {"templateName": "run", "type": "Pod", "phase": "Failed",
-                          "outputs": {"parameters": [
-                              {"name": "result", "value": f"FAILED: {code}"},
-                              {"name": "upgrade-step", "value": step},
-                              {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
-                              {"name": "checks", "value": checks},
-                          ]}}}}}
-    result = collector.upgrade_report(record, workflow, collector.utc(ended))
-    assert (result["answer"], result["step"]) == (verdict, step if verdict == "FAIL" else None)
-    assert result["reason"] == code
-    path = tmp_path / "runs.json"
-    path.write_text(json.dumps({"snowUpgrades": [result]}))
-    assert module(ROOT / "scripts/check_runs_freshness.py").alert_upgrades(path) == int(verdict == "FAIL")
