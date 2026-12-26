@@ -148,12 +148,14 @@ def summarize(workflow: dict) -> dict:
             scenario_counts = {status: int(n) for n, status in re.findall(
                 r"(\d+) (passed|failed|skipped|undefined)", counts or ""
             )}
-            observed = any(scenario_counts.values())
-            if observed and status.get("phase") == "Failed":
+            passed = scenario_counts.get("passed", 0)
+            failed = scenario_counts.get("failed", 0)
+            # Skips alone can fail the workflow without testing the image.
+            if (passed or failed) and status.get("phase") == "Failed":
                 qa_outcome = "failed"
-            elif (observed and status.get("phase") == "Succeeded"
-                  and scenario_counts.get("passed", 0) > 0
-                  and not scenario_counts.get("failed", 0)
+            elif (status.get("phase") == "Succeeded"
+                  and passed > 0
+                  and not failed
                   and not scenario_counts.get("undefined", 0)):
                 qa_outcome = "passed"
             elif status.get("phase") == "Succeeded" and result is None:

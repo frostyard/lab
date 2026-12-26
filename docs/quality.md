@@ -38,10 +38,10 @@ and installer workflows provide separate, non-continuous evidence.
    snowfield, sundog, each as `latest` and `forky` (8 lanes). Older entries may instead share one `image-poller` lane;
    identify their product by workflow name, never by the mixed lane's latest
    run. A record without `qaOutcome` remains legacy unknown despite suggestive
-   `result` text. A Failed phase with zero observed scenarios is also unknown;
-   empty container `checks` are not per-step coverage. A lane can fail with
-   all scenarios skipped, which blocks digest storage but is not an observed
-   image failure.
+   `result` text. A `Failed` poll with no passed or failed scenario has
+   `qaOutcome: unknown`. For example, the container runner fails a suite with
+   only skips. This blocks digest storage but does not establish an image
+   failure. Empty container `checks` are not per-step coverage.
    `digest` is the poll's remote sha256 digest, or `null` when the registry
    returned no digest (the `none` sentinel) or the value is not a full digest.
    `carried` means phase `Succeeded`, no Behave result, `changed: "false"`, a

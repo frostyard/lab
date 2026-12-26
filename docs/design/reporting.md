@@ -77,17 +77,19 @@ the snapshot. Scheduled product polls have distinct keys
 `image-poll-{snow,floe,snowfield,sundog}-{latest,forky}` (from the workflow
 name), despite all using the `image-poller` template; that list is the roster
 of product streams snosi publishes. Each stream is its own lane
-([ADR-0022](../adr/0022-forky-stream-polls-join-the-product-roster.md)). For those polls, `qaOutcome` is `passed` or `failed`
-only with observed Behave scenario counts and a matching terminal workflow
-phase. `carried` means a successful poll with an absent or null Behave result
+([ADR-0022](../adr/0022-forky-stream-polls-join-the-product-roster.md)). For
+those polls, `qaOutcome` is `passed` or `failed` only with at least one passed
+or failed Behave scenario and a matching terminal workflow phase. `carried`
+means a successful poll with an absent or null Behave result
 whose `changed` is `"false"` and whose valid remote digest equals
 `stored-digest`: because image-poller stores a digest only after QA succeeds
 (ADR-0002), that digest already passed. When retained, the dashboard shows the
 short digest and the run that verified it. `not-run` means a successful poll
 without that proof (for example `remote-digest: none`), and `unknown` means
-insufficient or ambiguous evidence (including an empty result string or
-zero-count failures). For non-product runs, `qaOutcome: unknown` means image QA
-is not applicable; the workflow phase is the relevant status.
+insufficient or ambiguous evidence (including an empty result string or a
+failed poll with only skipped scenarios). For non-product runs,
+`qaOutcome: unknown` means image QA is not applicable; the workflow phase is
+the relevant status.
 `phase: Succeeded` can mean a carried pass with proof, but **not** passing QA
 without that proof; a Failed phase may still carry a Behave result. `result` is
 a summary, not a failing step, and empty container `checks` does not mean all

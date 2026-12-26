@@ -4,8 +4,8 @@
 #   npm             package.json: the Playwright end-to-end suite (e2e/), and
 #                   site/package.json: the Astro QA dashboard, in 1 entry
 #                   with `directories`
-#   pip /           requirements-test.txt: pytest and the YAML and Kubernetes
-#                   schema validators
+#   pip             requirements-test.txt: pytest, Behave, and the YAML and
+#                   Kubernetes validation dependencies
 # Version updates run monthly (ADR-0089): the schedule holds only
 # `interval: monthly`. Each entry has 1 group with `patterns: ["*"]` and no
 # `group-by`, so each ecosystem opens at most 1 version-update pull request a

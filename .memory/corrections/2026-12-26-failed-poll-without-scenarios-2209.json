@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "product QA evidence",
+  "correction": "Treat a product poll that fails without any passed or failed Behave scenarios as missing image evidence. In particular, an all-skipped suite must block digest storage without being reported as an image failure.",
+  "evidence": "Desk 822v blocking review of head 657c022b; tests/test_collect_runs.py::test_product_poll_qa_requires_scenario_evidence_and_phase reproduces the false failure for 2 and 27 skipped scenarios.",
+  "promoted_to": "docs/quality.md"
+}
