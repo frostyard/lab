@@ -480,10 +480,8 @@ Preflight checks the signed
 ISO index against the pinned fingerprint and records the ISO hash, key hashes,
 verified N/N+1 OCI digests, version mappings, the observed
 `io.snosi.bootc.secureboot-assembly` label of each image, and the extracted
-Firn binary's hash and provenance. The assembly label must be one of the listed
-`bootc-1.16.8-storage-digest-v1`, `bootc-1.17.1-storage-digest-v1`,
-`bootc-1.17.3-storage-digest-v1`, or `bootc-1.17.4-storage-digest-v1`, so an
-N to N+1 run may cross a bootc version. A version tag is `<version>` (trixie)
+Firn binary's hash and provenance. The [manifest and preflight contract](specs/bootc-lifecycle-lane.md)
+lists the accepted assembly labels. A version tag is `<version>` (trixie)
 or `forky-<version>` (forky test images, [snosi ADR-0038](https://github.com/frostyard/snosi/blob/main/docs/adr/0038-publish-signed-forky-test-images.md)), and N and
 N+1 may differ in suite. The narrow Firn v2 recipe validator runs inside the disposable installer VM before `firn install`, after checking the
 guest Firn hash against preflight. This validator check alone does **not** prove
@@ -543,15 +541,9 @@ deleted. Redacted diagnostics and serial may be incomplete and must not be
 treated as a secret-safe substitute for inspecting the retained VM.
 
 `PASS` requires every preflight, tag, install, fresh-boot, signature-policy,
-state/action and cleanup check. The guest contract is the one the real Firn
-installer and Snow updater produce: the bootc spec image is `target_ref` in
-every phase (Firn `--target-imgref`), with exactly one transport per phase:
-`registry` for `installed-n`, the `stage` pre-action check and `boot-n` (the N
-deployment that Firn wrote), and `containers-storage` for `stage` after the
-updater, `boot-n-plus-1` and `rollback` (the updater switches to
-`containers-storage`). The record keeps the observed `spec_transport`, the
-phase line of `checks.txt` repeats it, and any other value fails
-`target_transport` (the rollback pre-action check fails `rollback_image`).
+state/action and cleanup check. See the [lifecycle spec](specs/bootc-lifecycle-lane.md)
+for the exact bootc image and transport checks. The record and phase line of
+`checks.txt` keep the observed `spec_transport`.
 Snow, Floe, Snowfield and Sundog dev runs all showed this sequence before the
 check was made exact ([roadmap](roadmap.md) open question 5). `/run/snosi/update-staged` must carry
 `digest=sha256:<N+1 digest>` and `image=<target_ref>` (`stage_marker`). Phases
@@ -560,15 +552,13 @@ deployment; the runner never force-stops between phases and fails
 `guest_shutdown` if the VM does not stop within the `reboot` timeout. A
 per-boot drop-in condition keeps the image's hourly update timer from staging
 N+1 early. The composefs spec rule for the staged and booted deployments has no
-live proof here. `BLOCKED` is nonzero for unavailable publication,
-host support or tools, or for a missing/unreadable/oversize serial capture or
-timeout with no authenticated phase record, or an observed bounded `SNOW_QA_ERR`
-guest probe/tool code (not itself proof of a product failure). Observed `SNOW_QA_ERR`
-updater or rollback action failures are `FAILED: guest_action_failed`, not `BLOCKED`.
-An absent record due to a guest hang or installer timeout without an explicit
-failure marker remains `BLOCKED`: investigate it rather
-than assuming either a product failure or a pass. `FAILED` is nonzero for a
-present but malformed or contradictory `SNOW_QA_V1` record, an explicit
+live proof here. A manual install or boot with no authenticated record and no
+explicit guest failure is `BLOCKED`. The [observed Snow upgrade and proof
+verdicts](specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves)
+judge a missing later boot differently after N has reported. Missing tools,
+publication, lab access, or a trustworthy console cannot establish a product
+failure. `FAILED` is nonzero for a present but malformed or contradictory
+`SNOW_QA_V1` record, an explicit
 `SNOW_INSTALL_FAILED` marker, another observed mismatch/action failure or
 cleanup failure. A capture error cannot validate a partial serial snapshot;
 if cleanup fails after a `BLOCKED` result, the verdict changes to `FAILED:

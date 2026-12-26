@@ -226,11 +226,16 @@ def test_rollback_attempt_distinguishes_pre_fix_and_checks_pending_state(qa, tmp
     ("PASS: verified_five_fresh_boots", "Succeeded", True, "NO ANSWER"),
     ("FAILED: rollback_updater;vm_left=private", "Failed", False, "FAIL"),
     ("FAILED: result unavailable", "Failed", False, "NO ANSWER"),
+    ("FAILED: new_guest_check;diagnostic=private", "Failed", False, "NO ANSWER"),
+    ("FAILED: cleanup_after_blocked:serial_capture;teardown_failed", "Failed", False, "NO ANSWER"),
+    ("FAILED: install_failed:firn_install:some-step:step_failed", "Failed", False, "NO ANSWER"),
     ("FAILED: preflight_mismatch:oci_assembly", "Failed", False, "NO ANSWER"),
     ("BLOCKED: manifest_unavailable", "Failed", False, "NO ANSWER"),
     ("BLOCKED: guest_action_timeout", "Failed", False, "NO ANSWER"),
     ("BLOCKED: updater_network", "Failed", False, "NO ANSWER"),
     ("BLOCKED: updater_registry", "Failed", False, "NO ANSWER"),
+    ("BLOCKED: boot_observation_unavailable", "Failed", False, "NO ANSWER"),
+    ("BLOCKED: serial_capture", "Failed", False, "NO ANSWER"),
 ])
 def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path, summary, raw_phase, checks, expected):
     collector = module(ROOT / "scripts/collect_runs.py")
@@ -238,7 +243,7 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     name = "sup-" + "b" * 32
     t0, t1, t2 = "2026-12-26T00:00:00Z", "2026-12-26T00:10:00Z", "2026-12-26T00:20:00Z"
     record = {"from": digest("a"), "to": digest("b"), "observed": t0, "started": t1, "workflow": name}
-    step = "prepare" if "preflight_mismatch" in summary else "rollback"
+    step = "install" if "install_failed" in summary else "prepare" if "preflight_mismatch" in summary else "rollback"
     node = {"templateName": "run", "type": "Pod", "phase": raw_phase, "outputs": {"parameters": [
         {"name": "result", "value": summary}, {"name": "upgrade-step", "value": step},
         {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
@@ -251,8 +256,9 @@ def test_public_report_uses_attested_pair_and_only_alerts_on_real_fail(tmp_path,
     now = collector.utc(t2)
     reports = collector.upgrade_reports(state, [w], now)
     assert reports[0]["answer"] == expected
-    if summary.startswith("BLOCKED: "):
-        assert reports[0]["reason"] == summary.removeprefix("BLOCKED: ")
+    if summary.startswith(("BLOCKED: ", "FAILED: ")):
+        code = summary.split(": ", 1)[1].split(";", 1)[0]
+        assert reports[0]["reason"] == ("missing result" if " " in code else code)
     assert reports[0]["queueSeconds"] == reports[0]["runSeconds"] == 600
     assert (reports[0]["fromDigest"], reports[0]["toDigest"]) == (digest("a"), digest("b"))
     assert "private" not in json.dumps(reports)
@@ -390,7 +396,8 @@ def test_preclaim_failure_is_published_and_does_not_poison_candidate(observer, s
 
 @pytest.mark.parametrize("step,phase_count,verdict", [("boot-n-plus-1", 2, "FAIL"), ("boot-n", 4, "FAIL"),
                                                       ("boot-n-plus-1", 0, "NO ANSWER"), ("installed-n", 0, "NO ANSWER")])
-def test_boot_failure_report_requires_an_attested_n_in_the_same_run(step, phase_count, verdict):
+@pytest.mark.parametrize("code", ["guest_did_not_boot", "guest_did_not_boot:emergency_mode"])
+def test_boot_failure_report_requires_an_attested_n_in_the_same_run(tmp_path, step, phase_count, verdict, code):
     collector = module(ROOT / "scripts/collect_runs.py")
     ended = poll("c", 6)[0]
     checks = "\n".join(f"phase={p} boot_id=x" for p in collector.UPGRADE_PHASES[:phase_count])
@@ -398,10 +405,14 @@ def test_boot_failure_report_requires_an_attested_n_in_the_same_run(step, phase_
     workflow = {"metadata": {"name": "sup-" + "b" * 32}, "status": {"finishedAt": ended, "phase": "Failed",
         "nodes": {"run": {"templateName": "run", "type": "Pod", "phase": "Failed",
                           "outputs": {"parameters": [
-                              {"name": "result", "value": "FAILED: guest_did_not_boot"},
+                              {"name": "result", "value": f"FAILED: {code}"},
                               {"name": "upgrade-step", "value": step},
                               {"name": "upgrade-pair", "value": f"{digest('a')} {digest('b')}"},
                               {"name": "checks", "value": checks},
                           ]}}}}}
     result = collector.upgrade_report(record, workflow, collector.utc(ended))
     assert (result["answer"], result["step"]) == (verdict, step if verdict == "FAIL" else None)
+    assert result["reason"] == code
+    path = tmp_path / "runs.json"
+    path.write_text(json.dumps({"snowUpgrades": [result]}))
+    assert module(ROOT / "scripts/check_runs_freshness.py").alert_upgrades(path) == int(verdict == "FAIL")

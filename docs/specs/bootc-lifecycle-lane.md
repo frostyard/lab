@@ -468,14 +468,16 @@ poll running.
 
 In `data/runs:runs.json`, `snowUpgrades` holds both digests, observation, claim
 and finish times, queue and run seconds (null when unknown), and `PASS`, `FAIL`
-with a specific step, or `NO ANSWER` with a reason. A later boot failure
-is `FAIL` at that boot step if N already booted and the fresh console shows
-OVMF's `BdsDxe: No bootable option or device was found.`, a kernel panic,
-emergency mode, or a LUKS passphrase prompt, and the boot never attests. The
-lane does not answer the prompt: this is a test of unattended TPM unlock.
-An unverified preflight, a missing guest record without boot-failure evidence,
-a guest action timeout, or the updater's `network` or `registry` error class
-is `NO ANSWER`.
+with a specific step, or `NO ANSWER` with a reason. Once N boots and reports
+in that VM, a later N+1 or rollback boot that does not report by its deadline
+is `FAIL` at that step (`guest_did_not_boot`, meaning it did not come up).
+An earlier stop without a report also fails if the VM and console remain
+observable. Known firmware errors, kernel panics, emergency mode, and LUKS
+prompts add a bounded diagnosis but are not required for the verdict. The
+lane does not answer a LUKS prompt: it tests unattended TPM unlock.
+If the runner cannot still observe the VM and console from outside, the
+result is `NO ANSWER`. So are an unproven N or preflight, a guest action
+timeout, and the updater's `network` or `registry` error classes.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
 The scheduled Pages freshness job is red while the newest published conclusive
 verdict is `FAIL`, independent of schedule gaps. Manual or push Pages runs

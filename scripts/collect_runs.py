@@ -280,8 +280,15 @@ def elapsed(start: object, end: object) -> int | None:
     return int((b - a).total_seconds()) if a and b and a <= b else None
 
 
+def upgrade_result_code(summary: str) -> str | None:
+    code = summary.split(";", 1)[0]
+    if len(code) <= 128 and re.fullmatch(r"[a-z][a-z0-9_-]*(?::[a-z0-9_-]+)*", code):
+        return code
+    return None
+
+
 def upgrade_report(record: dict, workflow: dict | None, now: datetime):
-    """Only export a fixed vocabulary; no manifest, unrelated outputs or diagnostics."""
+    """Export bounded verdict codes, never manifest contents or diagnostic text."""
     old, new = record.get("from"), record.get("to")
     if any(d is not None and (not isinstance(d, str) or not DIGEST.fullmatch(d)) for d in (old, new)):
         return None
@@ -319,19 +326,17 @@ def upgrade_report(record: dict, workflow: dict | None, now: datetime):
                     and summary == "PASS: verified_rollback_hold" and phases == UPGRADE_PHASES):
                 result, reason = "PASS", None
             elif summary.startswith("FAILED: ") and node.get("phase") == "Failed" and utc(finished):
-                code = summary.removeprefix("FAILED: ").split(";", 1)[0]
-                boot_failed = (code == "guest_did_not_boot" and run_step in UPGRADE_PHASES[2:]
-                               and phases == UPGRADE_PHASES[:UPGRADE_PHASES.index(run_step)])
-                if matching_pair and (boot_failed or (run_step in UPGRADE_PHASES and code in UPGRADE_FAILURES)):
-                    result, reason, step = "FAIL", code, run_step
-                elif code == "interrupted":
-                    reason = "interrupted"
-                elif code.startswith("preflight_mismatch:"):
-                    reason = "preflight could not verify inputs"
+                code = upgrade_result_code(summary.removeprefix("FAILED: "))
+                if code:
+                    reason = code
+                    boot_failed = (
+                        re.fullmatch(r"guest_did_not_boot(?::(?:firmware|kernel_panic|emergency_mode|passphrase_prompt))?", code)
+                        and run_step in UPGRADE_PHASES[2:] and phases == UPGRADE_PHASES[:UPGRADE_PHASES.index(run_step)]
+                    )
+                    if matching_pair and (boot_failed or (run_step in UPGRADE_PHASES and code in UPGRADE_FAILURES)):
+                        result, step = "FAIL", run_step
             elif summary.startswith("BLOCKED: "):
-                code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
-                reason = code if code in ("manifest_unavailable", "packages_unavailable", "nothing_waiting",
-                                          "guest_action_timeout", "updater_network", "updater_registry") else "proof unavailable"
+                reason = upgrade_result_code(summary.removeprefix("BLOCKED: ")) or "proof unavailable"
             elif summary == "PASS: verified_rollback_hold" and status.get("phase") in ("Failed", "Error"):
                 reason = "workflow did not confirm cleanup"
         messages = [status.get("message") or "", *(n.get("message") or "" for n in nodes)]

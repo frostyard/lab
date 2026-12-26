@@ -409,26 +409,38 @@ data:
       info=$(timeout 30 incus info "$VM" 2>/dev/null) || return 1
       grep -qx 'Status: STOPPED' <<<"$info"
     }
+    upgrade_later_boot() {
+      [[ "$UPGRADE_MODE" != manual && "$REFERENCE_BOOT" == 1 &&
+         "$STEP" =~ ^(boot-n-plus-1|rollback|boot-n)$ ]]
+    }
     missing_boot_record() {
-      local reason="$1"
-      # The serial slice excludes previous boots. A missing record by itself
-      # is inconclusive, even if Incus reports STOPPED. Require a boot failure
-      # on this boot's console and an already attested baseline in this VM.
-      if [[ "$UPGRADE_MODE" != manual && "$REFERENCE_BOOT" == 1 &&
-            "$STEP" =~ ^(boot-n-plus-1|rollback|boot-n)$ ]] &&
-         tr '\r' '\n' < "$WORK/serial" | LC_ALL=C sed -E 's/\x1b\[[0-?]*[ -/]*[@-~]//g' |
-           LC_ALL=C grep -aE -e '^([[:blank:]]*\[[[:blank:]0-9.]+\])?[[:blank:]]*Kernel panic - not syncing:' \
-             -e '^BdsDxe: No bootable option or device was found\.[[:blank:]]*$' \
-             -e '^(Entering emergency mode\.[[:blank:]]*$|You are in emergency mode\.)' \
-             -e '^[[:blank:]]*(🔐 )?Please enter passphrase for disk [^[:cntrl:]]+:' >/dev/null; then
-        fail guest_did_not_boot
-      fi
-      blocked "$reason"
+      local reason="$1" info diagnosis
+      upgrade_later_boot || blocked "$reason"
+      # A later guest that hasn't reported failed to come up only if we can
+      # still reach the instance from outside. serial already checked a fresh
+      # console capture on this final pass; don't rely on cached console text
+      # alone to distinguish a boot failure from a lost instance or host.
+      info=$(timeout 30 incus info "$VM" 2>/dev/null) || blocked boot_observation_unavailable
+      grep -Eq '^Status: (RUNNING|STOPPED)$' <<<"$info" || blocked boot_observation_unavailable
+      diagnosis=$(LC_ALL=C tr '\r' '\n' < "$WORK/serial" | LC_ALL=C sed -E 's/\x1b\[[0-?]*[ -/]*[@-~]//g' |
+        LC_ALL=C awk '
+          { sub(/^[[:blank:]]*\[[[:blank:]0-9.]+\][[:blank:]]*/, "") }
+          !reason && /^[[:blank:]]*Kernel panic - not syncing:/ { reason="kernel_panic" }
+          !reason && /^BdsDxe: No bootable option or device was found\.[[:blank:]]*$/ { reason="firmware" }
+          !reason && /^(dracut[^:]*:[[:blank:]]*(Warning:[[:blank:]]*)?)?(Entering emergency mode\.|You are in emergency mode\.)/ { reason="emergency_mode" }
+          !reason && /^[[:blank:]]*(🔐 )?Please enter passphrase for disk [^[:cntrl:]]+:/ { reason="passphrase_prompt" }
+          END { print reason }
+        ') || diagnosis=""
+      fail "guest_did_not_boot${diagnosis:+:$diagnosis}"
     }
     await() {
-      local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=0
-      while (( SECONDS < end )); do
-        serial
+      local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=""
+      while :; do
+        if [[ -z "$final" ]] && (( SECONDS >= end )); then
+          upgrade_later_boot || blocked phase_timeout
+          final=phase_timeout
+        fi
+      serial
         if [[ "$needle" == SNOW_QA_V1 ]] && grep -qF 'SNOW_QA_ERR' "$WORK/serial"; then
           # Console ONLCR may append one CR. Reject extra, malformed or
           # conflicting markers rather than choosing a convenient code.
@@ -621,11 +633,13 @@ data:
         # (run-snow-bootc-lifecycle-5g2w5). Take exactly one more full pass,
         # with the same error and record checks, then stop now instead of
         # waiting out the whole phase window.
-        if [[ "$final" == 1 ]]; then missing_boot_record guest_stopped_without_record; fi
-        if [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then final=1; continue; fi
+        [[ -z "$final" ]] || missing_boot_record "$final"
+        if [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then
+          final=guest_stopped_without_record
+          continue
+        fi
         sleep 5
       done
-      missing_boot_record phase_timeout
     }
     # All injected strings are fixed or canonical manifest fields encoded as
     # data. No manifest text is evaluated as a shell program on the host.
