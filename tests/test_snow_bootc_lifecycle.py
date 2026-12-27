@@ -605,26 +605,31 @@ def test_preflight_rejects_an_unlisted_assembly_label(qa, tmp_path, monkeypatch,
     assert not checked.exists()
 
 
-@pytest.mark.parametrize("mode,hold", [(None, False), (None, True), ("observed", True), ("proof", True)])
-def test_preflight_1_17_5_assembly_requires_explicit_upgrade_mode(qa, tmp_path, monkeypatch, capsys, mode, hold):
+@pytest.mark.parametrize("mode", [None, "observed", "proof"])
+@pytest.mark.parametrize("assembly, accepted", [
+    ("bootc-1.17.5-storage-digest-v1", True),
+    ("bootc-1.17.6-storage-digest-v1", False),
+])
+def test_preflight_modes_share_the_assembly_allowlist(qa, tmp_path, monkeypatch, capsys, mode, assembly, accepted):
     m = preflight_manifest()
-    if hold:
+    if mode is not None:
         m.update(rollback_hold=True, target_ref=m["version_tag_n_plus_1"])
     manifest_file = tmp_path / "manifest.json"
     manifest_file.write_bytes(qa.canonical(m))
     checked = tmp_path / "checks.json"
-    assembly = "bootc-1.17.5-storage-digest-v1"
     monkeypatch.setattr(qa.subprocess, "run", lambda args, **kwargs: fake_inspector(
         args, m, None, assembly_n_plus_1=assembly, **kwargs))
     command = ["preflight", str(manifest_file), str(checked)]
-    if mode is None:
+    if mode is not None:
+        command.append(mode)
+    if accepted:
+        assert qa.main(command) == 0
+        assert json.loads(checked.read_text())["assembly_n_plus_1"] == assembly
+        qa.tag(m, "before-stage", checked)
+    else:
         assert qa.main(command) == 1
         assert capsys.readouterr().err.strip() == "qa_failed:oci_assembly"
         assert not checked.exists()
-    else:
-        assert qa.main(command + [mode]) == 0
-        assert json.loads(checked.read_text())["assembly_n_plus_1"] == assembly
-        qa.tag(m, "before-stage", checked)
 
 
 def test_signed_index_subkey_accepts_pinned_primary(qa, tmp_path, monkeypatch):
