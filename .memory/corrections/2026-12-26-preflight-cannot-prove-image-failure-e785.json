@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Unsupported OCI assembly in lifecycle preflight is NO ANSWER, not a product failure or a maintainer alert.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

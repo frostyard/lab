@@ -2049,6 +2049,7 @@ def test_the_old_layout_would_have_failed_the_total(tmp_path):
     assert length <= 58000
     # The same boot without the 2 savings would be about 11500 characters longer.
     assert "snow-login.z=" in smbios
+    assert "snow-qa.z=" in smbios
     assert not re.search(r"echo \$login_b64", run_script())
     assert 49444 + 8700 + 9788 > 61440
 

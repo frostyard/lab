@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Classify a later Snow boot as failed after an attested N when its fresh OVMF, kernel, emergency-mode or LUKS prompt output establishes failure and the boot never attests. Test the console text the guest actually prints.",
+  "evidence": "Blocking review of 801b545c",
+  "promoted_to": ""
+}

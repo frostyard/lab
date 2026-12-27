@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Keep upgrade protocol lines apart from the console tail, and reclaim carrier space when rejoining would overflow. Test real guest-record parsing above the console limit. Keep manual updater and rollback exit semantics unchanged.",
+  "evidence": "Blocking review of 2b154079",
+  "promoted_to": ""
+}

@@ -14,6 +14,7 @@ data:
     OUT=/tmp/results
     VM=""
     INITIALIZED=0
+    STEP=prepare
     INSTALLER_ATTACHED=0
     STATE=FAILED
     REASON=setup
@@ -204,6 +205,14 @@ data:
     }
     # Reject arbitrary workflow names before using one as a path or VM name.
     [[ "${WORKFLOW_NAME:-}" =~ ^[a-z0-9][a-z0-9-]{0,50}$ ]] || fail workflow_name
+    UPGRADE_MODE=${UPGRADE_MODE:-manual}
+    instance_owner=()
+    if [[ "$UPGRADE_MODE" != manual ]]; then
+      [[ "$WORKFLOW_NAME" =~ ^sup-([a-f0-9]{32}|proof-[a-z0-9]{1,20})$ &&
+         "${WORKFLOW_UID:-}" =~ ^[a-f0-9-]{36}$ && "${KEEP_VM_ON_FAILURE:-false}" == false ]] || fail workflow_name
+      instance_owner=(-c "user.snow-upgrade=$WORKFLOW_UID")
+      printf '%s\n' "$STEP" > "$OUT/upgrade-step.txt"
+    fi
     WORK=$(mktemp -d /tmp/snow-lifecycle.XXXXXXXX) || fail work_directory
     printf '%s\n' 'status=not-verified' > "$OUT/checks.txt"
     # lab#174: the kept fs-verity kernel lines. It always exists after collection,
@@ -243,14 +252,38 @@ data:
                 timeout base64 openssl virt-fw-vars sha256sum; do
       command -v "$tool" >/dev/null 2>&1 || blocked "tool_unavailable:$tool"
     done
-    printf '%s' "${MANIFEST_JSON:-}" > "$WORK/input.json"
+    if [[ "$UPGRADE_MODE" == observed ]]; then
+      # Argo has granted the VM slot. The claim checks the observer's live suspend switch.
+      python3 /opt/snow-qa/snow-upgrade.py claim "$WORKFLOW_NAME" > "$WORK/request.json" || {
+        [[ $? != 3 ]] || blocked upgrade_suspended
+        blocked claim_unavailable
+      }
+      [[ -s "$WORK/request.json" ]] || blocked nothing_waiting
+      python3 /opt/snow-qa/snow-upgrade.py manifest "$WORK/request.json" > "$WORK/input.json" || blocked manifest_unavailable
+    else
+      printf '%s' "${MANIFEST_JSON:-}" > "$WORK/input.json"
+    fi
     unset MANIFEST_JSON
     if ! python3 /opt/snow-qa/qa.py validate "$WORK/input.json" "$WORK/normalized.json" > "$WORK/hash" 2> "$WORK/validate-error"; then
       code=$(qa_code "$WORK/validate-error") || code=unparsed
       fail "manifest_invalid:$code"
     fi
+    if [[ "$UPGRADE_MODE" != manual ]]; then
+      # qa.py validate produced canonical JSON and validated this boolean.
+      grep -Fq '"rollback_hold":true' "$WORK/normalized.json" || fail missing_rollback_hold
+      python3 - "$WORK/normalized.json" <<'PY' > "$OUT/upgrade-pair.txt" || fail manifest_read
+    import json, sys
+    m = json.load(open(sys.argv[1]))
+    print(m["image_n"].split("@")[1], m["image_n_plus_1"].split("@")[1])
+    PY
+    fi
+    if [[ "$UPGRADE_MODE" == manual ]] && grep -Fq '"rollback_hold":true' "$WORK/normalized.json"; then
+      fail manifest_invalid:manifest_fields
+    fi
     persist "$WORK/hash" "$EVIDENCE/manifest-sha256.txt" || fail evidence_write
-    if ! python3 /opt/snow-qa/qa.py preflight "$WORK/normalized.json" "$WORK/checks.json" > /dev/null 2> "$WORK/preflight-error"; then
+    preflight_mode=()
+    [[ "$UPGRADE_MODE" == manual ]] || preflight_mode=("$UPGRADE_MODE")
+    if ! python3 /opt/snow-qa/qa.py preflight "$WORK/normalized.json" "$WORK/checks.json" "${preflight_mode[@]}" > /dev/null 2> "$WORK/preflight-error"; then
       code=$(qa_code "$WORK/preflight-error") || code=unparsed
       case "$code" in
         trust_material_missing|download|iso_download|registry_inspect)
@@ -288,6 +321,37 @@ data:
       persist "$OUT/checks.txt" "$EVIDENCE/checks.txt" || fail evidence_write
     }
     capture_serial() {
+      if [[ "${UPGRADE_MODE:-manual}" != manual ]]; then
+        # Keep protocol lines separate so chatter cannot displace a report.
+        timeout 30 incus console "$VM" --show-log 2>/dev/null | python3 - "$WORK" 3<&0 <<'PY' || return 1
+    import os
+    import sys
+    from pathlib import Path
+    work = Path(sys.argv[1])
+    limit = 1048576
+    tail = bytearray()
+    protocol = bytearray()
+    continued = False
+    with os.fdopen(3, "rb") as console:
+        while fragment := console.readline(32768):
+            tail += fragment
+            del tail[:-limit - 1]
+            complete = fragment.endswith(b"\n")
+            if not continued and complete and (b"SNOW_QA_" in fragment or b"SNOW_INSTALL_" in fragment):
+                protocol += fragment
+                if len(protocol) > limit:
+                    del protocol[:protocol.index(b"\n", len(protocol) - limit - 1) + 1]
+            continued = not complete
+    if len(tail) > limit:
+        first_newline = tail.find(b"\n")
+        del tail[:first_newline + 1 if first_newline >= 0 else len(tail)]
+    (work / "serial-candidate").write_bytes(protocol)
+    (work / "serial-diagnostic-candidate").write_bytes(tail)
+    PY
+        mv -f -- "$WORK/serial-candidate" "$WORK/serial-full" &&
+          mv -f -- "$WORK/serial-diagnostic-candidate" "$WORK/serial-diagnostic"
+        return
+      fi
       # Byte-exact child file-size limit matches qa.py's <=1 MiB parser gate.
       # No unbounded console output is kept, persisted, or sent to pod logs.
       python3 - "$VM" "$WORK/serial-full" 2>/dev/null <<'PY'
@@ -312,7 +376,9 @@ data:
     PY
     }
     redact_serial() {
-      python3 - "$WORK/serial-full" "$WORK/serial-redacted.log" 2>/dev/null <<'PY'
+      local snapshot="$WORK/serial-full"
+      [[ "${UPGRADE_MODE:-manual}" == manual ]] || snapshot="$WORK/serial-diagnostic"
+      python3 - "$snapshot" "$WORK/serial-redacted.log" 2>/dev/null <<'PY'
     import os, re, sys
     from pathlib import Path
     raw = Path(sys.argv[1]).read_bytes()
@@ -335,8 +401,12 @@ data:
         output.write(raw)
     PY
     }
+    serial_error() {
+      [[ "$UPGRADE_MODE" != manual ]] || blocked "$1"
+      return 1
+    }
     serial() {
-      capture_serial || blocked serial_capture
+      capture_serial || { serial_error serial_capture; return 1; }
       # Three files. serial-anchor is the previous boot's log as the stopped VM
       # showed it before this start (empty for a new VM); it does not change
       # during the boot. serial-baseline is the slice offset (the anchor, or
@@ -349,9 +419,9 @@ data:
       # boot). A capture that does not contain the anchor is such a new log and
       # is searched whole. The searched bytes must never contain a nonblank
       # anchor: a changed log that still carries the previous boot's log cannot
-      # be split safely and is BLOCKED. The fresh per-phase nonce and boot ID
-      # bind every record.
-      python3 - "$WORK/serial-anchor" "$WORK/serial-baseline" "$WORK/serial-last" "$WORK/serial-full" "$WORK/serial" <<'PY' || blocked channel_lineage
+      # be split safely, so this capture is rejected. The fresh per-phase
+      # nonce and boot ID bind every record.
+      python3 - "$WORK/serial-anchor" "$WORK/serial-baseline" "$WORK/serial-last" "$WORK/serial-full" "$WORK/serial" <<'PY' || { serial_error channel_lineage; return 1; }
     import sys
     from pathlib import Path
     anchor = Path(sys.argv[1]).read_bytes()
@@ -376,7 +446,9 @@ data:
       # parser below (the await greps, the error parsers, qa.py phase and
       # sysext-phase) sees the joined lines unchanged. A failure here is a
       # broken channel, never a phase verdict.
-      python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || blocked channel_lineage
+      local join=kmsg-join
+      [[ "$UPGRADE_MODE" == manual ]] || join=kmsg-join-upgrade
+      python3 /opt/snow-qa/qa.py "$join" "$WORK/serial" > "$WORK/serial-channel" 2>/dev/null || serial_error channel_lineage
     }
     vm_stopped() {
       # Capture first: grep -q closing the pipe early must not make incus fail under pipefail.
@@ -384,10 +456,20 @@ data:
       info=$(timeout 30 incus info "$VM" 2>/dev/null) || return 1
       grep -qx 'Status: STOPPED' <<<"$info"
     }
+    upgrade_vm_probe() {
+      # The console is not a reachability check. Ask Incus about the instance.
+      local info
+      info=$(timeout 30 incus info "$VM" 2>/dev/null) &&
+        grep -Eq '^Status: (RUNNING|STOPPED)$' <<<"$info" || fail boot_observation_unavailable
+    }
     await() {
-      local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=0
-      while (( SECONDS < end )); do
-        serial
+      local needle="$1" observed_failure="${3:-}" end=$((SECONDS + $2)) final=""
+      while :; do
+        if [[ -z "$final" ]] && (( SECONDS >= end )); then
+          [[ "$UPGRADE_MODE" != manual ]] || blocked phase_timeout
+          final=phase_timeout
+        fi
+        serial || : > "$WORK/serial"
         if [[ "$needle" == SNOW_QA_V1 ]] && grep -qF 'SNOW_QA_ERR' "$WORK/serial"; then
           # Console ONLCR may append one CR. Reject extra, malformed or
           # conflicting markers rather than choosing a convenient code.
@@ -414,6 +496,7 @@ data:
     print(codes.pop().decode('ascii'))
     PY
           ) || fail phase_mismatch
+          [[ "$UPGRADE_MODE" == manual ]] || fail "$code"
           case "$code" in
             updater|rollback_action) fail guest_action_failed;;
             *) blocked guest_probe_error_observed;;
@@ -571,15 +654,18 @@ data:
           fail install_failed
         fi
         if grep -qF "$needle" "$WORK/serial"; then return 0; fi
-        # The guest powered itself off with no record captured yet
-        # (run-snow-bootc-lifecycle-5g2w5). Take exactly one more full pass,
-        # with the same error and record checks, then stop now instead of
-        # waiting out the whole phase window.
-        if [[ "$final" == 1 ]]; then blocked guest_stopped_without_record; fi
-        if [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then final=1; continue; fi
+        # Only manual probes use STOPPED to trigger an early final read.
+        if [[ -n "$final" ]]; then
+          [[ "$UPGRADE_MODE" != manual ]] || blocked "$final"
+          upgrade_vm_probe
+          fail phase_timeout
+        fi
+        if [[ "$UPGRADE_MODE" == manual ]] && [[ "$needle" == SNOW_QA_V1 || "$needle" == SNOW_SYSEXT_V1 || "$needle" == SNOW_LOGIN_V1 || "$needle" == SNOW_PROBLEMS_V1 || "$needle" == SNOW_REPORT_V1 ]] && vm_stopped; then
+          final=guest_stopped_without_record
+          continue
+        fi
         sleep 5
       done
-      blocked phase_timeout
     }
     # All injected strings are fixed or canonical manifest fields encoded as
     # data. No manifest text is evaluated as a shell program on the host.
@@ -608,16 +694,19 @@ data:
         sys.exit(1)
     pathlib.Path(sys.argv[2]).write_bytes(lzma.compress(stripped.encode(), preset=9 | lzma.PRESET_EXTREME))' /opt/snow-qa/qa.py "$WORK/qa.z" || fail qa_payload
     qa_b64=$(base64 -w0 "$WORK/qa.z") || fail qa_payload
+    [[ ${#qa_b64} -lt 60000 ]] || fail unit_size
     # The ISO boot runs only after validation, authenticated preflight and a
     # persistent manifest hash. A single root disk and a read-only ISO.
     tag before-install
+    STEP=install
+    [[ "$UPGRADE_MODE" == manual ]] || printf '%s\n' "$STEP" > "$OUT/upgrade-step.txt"
     firn_sha256=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["firn_sha256"])' "$WORK/checks.json") || fail checks_read
     [[ "$firn_sha256" =~ ^[0-9a-f]{64}$ ]] || fail checks_read
     : > "$WORK/serial-anchor" # Empty log for the newly initialized VM.
     : > "$WORK/serial-baseline"
     : > "$WORK/serial-last"
     timeout 120 incus init "$VM" --empty --vm -c security.secureboot=true \
-      -c limits.cpu=4 -c limits.memory=8GiB -d root,size=40GiB >/dev/null 2>&1 || fail vm_init
+      -c limits.cpu=4 -c limits.memory=8GiB -d root,size=40GiB "${instance_owner[@]}" >/dev/null 2>&1 || fail vm_init
     INITIALIZED=1
     timeout 60 incus config device add "$VM" vtpm tpm >/dev/null 2>&1 || fail vm_tpm
     # A timed-out add may have attached the ISO despite reporting failure.
@@ -1207,11 +1296,13 @@ data:
     fsverity_bad=0
     fsverity_known=""
     for phase in "${phase_plan[@]}"; do
+      STEP="$phase"
+      [[ "$UPGRADE_MODE" == manual ]] || printf '%s\n' "$STEP" > "$OUT/upgrade-step.txt"
       nonce=$(openssl rand -hex 16) || fail nonce
       tag before-"$phase"
       # Re-snapshot the stopped instance immediately before the next boot;
       # old markers must never satisfy a fresh nonce or be fed to qa.py.
-      serial
+      serial || true
       cp -- "$WORK/serial-full" "$WORK/serial-anchor" || fail channel_baseline
       cp -- "$WORK/serial-full" "$WORK/serial-baseline" || fail channel_baseline
       cp -- "$WORK/serial-full" "$WORK/serial-last" || fail channel_baseline
@@ -1239,7 +1330,7 @@ data:
     TimeoutStartSec=$((budget + 150))
     StandardOutput=null
     StandardError=null
-    ExecStart=/bin/bash -ec 'install -d -m 0700 /run/snow-credentials; cut -d\" \" -f1 /proc/uptime > /run/snow-credentials/unit_started; install -d -m 0700 /opt/snow-qa; echo $qa_b64 | base64 -d > /run/snow-qa.z; python3 -c \"import lzma,sys;sys.stdout.buffer.write(lzma.decompress(sys.stdin.buffer.read()))\" < /run/snow-qa.z > /opt/snow-qa/qa.py; echo $manifest_b64 | base64 -d > /opt/snow-qa/normalized.json; printf %%s $phase > /run/snow-credentials/phase; printf %%s $nonce > /run/snow-credentials/nonce; printf %%s $n > /run/snow-credentials/image_n; printf %%s $next > /run/snow-credentials/image_n_plus_1; printf %%s $target > /run/snow-credentials/target_ref; python3 /opt/snow-qa/qa.py ${guest_mode:-guest} /run/snow-credentials || true; systemctl --no-block poweroff'"
+    ExecStart=/bin/bash -ec 'install -d -m 0700 /run/snow-credentials; cut -d\" \" -f1 /proc/uptime > /run/snow-credentials/unit_started; install -d -m 0700 /opt/snow-qa; python3 -c \"import lzma,sys;sys.stdout.buffer.write(lzma.decompress(sys.stdin.buffer.read()))\" < /run/credentials/@system/snow-qa.z > /opt/snow-qa/qa.py; echo $manifest_b64 | base64 -d > /opt/snow-qa/normalized.json; printf %%s $phase > /run/snow-credentials/phase; printf %%s $nonce > /run/snow-credentials/nonce; printf %%s $n > /run/snow-credentials/image_n; printf %%s $next > /run/snow-credentials/image_n_plus_1; printf %%s $target > /run/snow-credentials/target_ref; python3 /opt/snow-qa/qa.py ${guest_mode:-guest} /run/snow-credentials || true; systemctl --no-block poweroff'"
       gb=$(printf '%s' "$guestunit" | base64 -w0) || fail unit_encoding
       [[ ${#gb} -lt 60000 ]] || fail unit_size
       gd=
@@ -1297,10 +1388,13 @@ data:
       # the firmware dropped the credentials), so the sum of this boot's values is
       # bounded, not only each one.
       # The other SMBIOS structures need room, so the bound leaves about 4 KiB.
-      smbios="-smbios type=11,value=io.systemd.credential.binary:systemd.extra-unit.snow-guest.service=$gb -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target=$gd -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.bootc-update-stage.service=$td$login_credential$report_credential"
+      smbios="-smbios type=11,value=io.systemd.credential.binary:systemd.extra-unit.snow-guest.service=$gb -smbios type=11,value=io.systemd.credential.binary:snow-qa.z=$qa_b64 -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.multi-user.target=$gd -smbios type=11,value=io.systemd.credential.binary:systemd.unit-dropin.bootc-update-stage.service=$td$login_credential$report_credential"
       [[ ${#smbios} -le 61440 ]] || fail smbios_size
       timeout 60 incus config set "$VM" raw.qemu="$smbios" >/dev/null 2>&1 || fail phase_injection
-      timeout 120 incus start "$VM" >/dev/null 2>&1 || fail guest_start
+      timeout 120 incus start "$VM" >/dev/null 2>&1 || {
+        [[ "$UPGRADE_MODE" == manual ]] || upgrade_vm_probe
+        fail guest_start
+      }
       case "$phase" in
         sysext-*)
           await SNOW_SYSEXT_V1 "$((budget + 300))" SNOW_SYSEXT_ERR
@@ -1393,7 +1487,11 @@ data:
           ;;
         *)
           await SNOW_QA_V1 "$((budget + 300))"
-          python3 /opt/snow-qa/qa.py phase "$WORK/normalized.json" "$phase" "$nonce" "$prior" "$WORK/serial" "$WORK/checks.json" > "$WORK/boot-id" 2>/dev/null || fail phase_mismatch
+          if ! python3 /opt/snow-qa/qa.py phase "$WORK/normalized.json" "$phase" "$nonce" "$prior" "$WORK/serial" "$WORK/checks.json" > "$WORK/boot-id" 2> "$WORK/phase-error"; then
+            code=$(qa_code "$WORK/phase-error") || code=unparsed
+            [[ "$UPGRADE_MODE" == manual ]] || fail "$code"
+            fail phase_mismatch
+          fi
           [[ -s "$WORK/boot-id" ]] || fail phase_mismatch
           prior=$(head -n 1 "$WORK/boot-id")
           # Lines 2 and 3 are the attested fs-verity corruption count and kernel
@@ -1452,7 +1550,10 @@ data:
       # on top of the manifest shutdown allowance.
       shutdown_end=$((SECONDS + shutdown_budget + 150))
       until vm_stopped; do
-        (( SECONDS < shutdown_end )) || fail guest_shutdown
+        if (( SECONDS >= shutdown_end )); then
+          [[ "$UPGRADE_MODE" == manual ]] || upgrade_vm_probe
+          fail guest_shutdown
+        fi
         sleep 5
       done
     done
@@ -1641,6 +1742,8 @@ data:
       REASON="verified_problems_probe;problems=$problems_summary${fsverity_known:+;fsverity_known_defect=${fsverity_known// /,}}"
     elif [[ "$report_mode" == 1 ]]; then
       REASON="verified_report_probe;report=$report_summary${fsverity_known:+;fsverity_known_defect=${fsverity_known// /,}}"
+    elif [[ "$UPGRADE_MODE" != manual ]]; then
+      REASON=verified_rollback_hold
     else
       REASON=verified_five_fresh_boots${fsverity_known:+;fsverity_known_defect=${fsverity_known// /,}}
     fi
@@ -1690,6 +1793,7 @@ data:
     # Snosi derives this label from the bootc version, so N and N+1 may differ.
     ASSEMBLIES = ("bootc-1.16.8-storage-digest-v1", "bootc-1.17.1-storage-digest-v1", "bootc-1.17.3-storage-digest-v1",
                   "bootc-1.17.4-storage-digest-v1")
+    UPGRADE_ASSEMBLIES = ASSEMBLIES + ("bootc-1.17.5-storage-digest-v1",)
     FIELDS = set("family product iso_url iso_sha256 iso_version image_n version_n version_tag_n image_n_plus_1 version_n_plus_1 version_tag_n_plus_1 target_ref snosi_commit index_key_sha256 cosign_key_sha256 mok_cert_sha256 trust_fingerprint secureboot encryption timeouts".split())
     CHECK_FIELDS = set("manifest_sha256 timestamp version_n version_n_plus_1 digest_n digest_n_plus_1 assembly_n assembly_n_plus_1 snosi_commit iso_sha256 firn_sha256 firn_provenance firn_compatibility index_key_sha256 cosign_key_sha256 mok_cert_sha256 tags".split())
     LIMITS = {"iso_boot": 1800, "install": 7200, "installed_boot": 1800,
@@ -1885,7 +1989,10 @@ data:
 
     def normalize(m):
         require(type(m) is dict and set(m) in (FIELDS, SYSEXT_FIELDS, LOGIN_FIELDS, PROBLEMS_FIELDS,
-                                               REPORT_FIELDS), "manifest_fields")
+                                               REPORT_FIELDS, FIELDS | {"rollback_hold"}), "manifest_fields")
+        if "rollback_hold" in m:
+            require(m["rollback_hold"] is True and m["product"] == "snow" and
+                    m["target_ref"] == m["version_tag_n_plus_1"], "rollback_hold_manifest")
         # A repository of the other product must never pass: the family is the
         # product, and every reference below uses that product's repository.
         require(type(m["product"]) is str and m["product"] in PRODUCTS and m["family"] == m["product"], "product")
@@ -2135,8 +2242,9 @@ data:
 
     def check_state(m, data):
         require(type(data) is dict and set(data) == CHECK_FIELDS, "checks_state")
-        require(type(data["assembly_n"]) is str and data["assembly_n"] in ASSEMBLIES and
-                type(data["assembly_n_plus_1"]) is str and data["assembly_n_plus_1"] in ASSEMBLIES,
+        allowed = UPGRADE_ASSEMBLIES if m.get("rollback_hold") else ASSEMBLIES
+        require(type(data["assembly_n"]) is str and data["assembly_n"] in allowed and
+                type(data["assembly_n_plus_1"]) is str and data["assembly_n_plus_1"] in allowed,
                 "checks_state")
         expected = {"manifest_sha256": sha(canonical(m)), "version_n": m["version_n"],
                     "version_n_plus_1": m["version_n_plus_1"],
@@ -2174,8 +2282,10 @@ data:
             os.close(directory)
 
 
-    def preflight(m, checks_path):
+    def preflight(m, checks_path, mode="manual"):
         normalize(m)
+        require(mode == "manual" or (mode in ("observed", "proof") and m.get("rollback_hold")), "usage")
+        allowed = ASSEMBLIES if mode == "manual" else UPGRADE_ASSEMBLIES
         base = "https://raw.githubusercontent.com/frostyard/snosi/" + m["snosi_commit"] + "/"
         key = fetch(base + "shared/native-ab/keys/import-pubring.gpg", "trust_material_missing")
         cosign = fetch(base + "cosign.pub", "trust_material_missing")
@@ -2228,7 +2338,7 @@ data:
                 labels = info.get("Labels")
                 require(type(labels) is dict and labels.get("org.opencontainers.image.version") == version, "oci_version")
                 assembly = labels.get("io.snosi.bootc.secureboot-assembly")
-                require(type(assembly) is str and assembly in ASSEMBLIES, "oci_assembly")
+                require(type(assembly) is str and assembly in allowed, "oci_assembly")
                 assemblies[which] = assembly
                 require(labels.get("io.snosi.bootc.secureboot-capable") == "true", "oci_capability")
         resolve(m["version_tag_n"], m["image_n"].rsplit(":", 1)[-1])
@@ -2301,8 +2411,9 @@ data:
         require(record["phase"] == phase and record["nonce"] == nonce, "record_identity")
         require(boot_id_valid(record["boot_id"]) and record["boot_id"] != prior, "boot_identity")
         newer = phase in ("boot-n-plus-1", "rollback")
-        require(record["booted_digest"] == m["image_n_plus_1" if newer else "image_n"].rsplit(":", 1)[-1]
-                and record["booted_version"] == m["version_n_plus_1" if newer else "version_n"], "booted_image")
+        require(record["booted_digest"] == m["image_n_plus_1" if newer else "image_n"].rsplit(":", 1)[-1],
+                "booted_digest" if m.get("rollback_hold") else "booted_image")
+        require(record["booted_version"] == m["version_n_plus_1" if newer else "version_n"], "booted_image")
         # Firn installs with --target-imgref, so the spec names target_ref in every phase.
         # The Snow/Floe/Snowfield/Sundog updater switches the spec to containers-storage (same name).
         require(record["spec_image"] == m["target_ref"], "target_spec")
@@ -2331,7 +2442,8 @@ data:
                     and type(entry[3]) is int and -99 <= entry[3] <= 99
                     for entry in kept), "fsverity_lines")
         require(full(r"[0-9A-Za-z._+~-]{1,64}", record["kernel"]), "kernel_field")
-        require(record["action"] == ("staged" if phase == "stage" else "rolled-back" if phase == "rollback" else None), "action")
+        rollback_action = "rollback-held" if m.get("rollback_hold") else "rolled-back"
+        require(record["action"] == ("staged" if phase == "stage" else rollback_action if phase == "rollback" else None), "action")
         require(record["lockdown_mode"] in ("integrity", "confidentiality", "unavailable"), "lockdown_field")
         cmdline = record["cmdline"]
         require(type(cmdline) is list and 1 <= len(cmdline) <= 32
@@ -2431,7 +2543,7 @@ data:
         return found
 
 
-    def kmsg_join(serial):
+    def kmsg_join(serial, *, fit=False):
         """Join the kernel-log chunks into record lines and rewrite the slice."""
         path = Path(serial)
         raw = path.read_bytes()
@@ -2482,7 +2594,13 @@ data:
         # Idempotent: a line the slice already holds is never appended again.
         have = set(lines)
         added = [line for line in sorted(joined) if line not in have]
-        payload = kept + b"".join(line + b"\n" for line in added)
+        extra = b"".join(line + b"\n" for line in added)
+        if fit and len(kept) + len(extra) > SERIAL_MAX:
+            # The decoded lines use less space than their carrier lines.
+            # Reclaim that space without dropping any direct or joined record.
+            kept = b"\n".join(line for line in lines
+                              if re.fullmatch(KMSG_TOKEN, marker_token(line, b"SNOW_QA_KMSG1")) is None)
+        payload = kept + extra
         require(len(payload) <= SERIAL_MAX, "serial_size")
         with open(path, "wb", opener=lambda name, flags: os.open(name, flags, 0o600)) as stream:
             stream.write(payload)
@@ -2931,6 +3049,52 @@ data:
             raise GateError("bootc_status") from exc
 
 
+    def run_updater(code, timeout):
+        # A failed or no-op invocation must not inherit another check's receipt.
+        receipt = GUEST_PATHS["update_check"]
+        receipt.unlink(missing_ok=True)
+
+        def read_receipt():
+            try:
+                with receipt.open("rb") as stream:
+                    raw = stream.read(4097)
+            except OSError:
+                return []
+            return raw.splitlines() if len(raw) <= 4096 else []
+
+        failure = None
+        try:
+            guest_command(["/usr/libexec/bootc-update-stage"], code, timeout=timeout)
+        except GateError as exc:
+            failure = exc
+        lines = read_receipt()
+        outcomes = [line for line in lines if line.startswith(b"outcome=")]
+        if outcomes == [b"outcome=failed"]:
+            classes = [line for line in lines if line.startswith(b"error_class=")]
+            if classes == [b"error_class=network"]:
+                raise GateError("updater_network") from failure
+            if classes == [b"error_class=registry"]:
+                raise GateError("updater_registry") from failure
+        if failure:
+            if isinstance(failure.__cause__, subprocess.TimeoutExpired):
+                raise GateError("updater_timeout") from failure
+            raise failure
+        return outcomes
+
+
+    def challenge_queued_rollback(booted, rollback, action_timeout):
+        for attempt in range(2):
+            status = guest_status()
+            _, _, current, _, staged, old = status_fields(status)
+            require(status["status"].get("rollbackQueued") is True and
+                    (current, staged, old) == (booted, None, rollback), "rollback_hold")
+            if attempt == 0:
+                # An older updater can return 0 with 'current' because the
+                # followed tag is already running. Only a fresh queued result counts.
+                outcomes = run_updater("rollback_updater", action_timeout())
+                require(outcomes == [b"outcome=rollback-queued"], "rollback_hold")
+
+
     def status_uki_paths(status):
         # Normalize only complete UKI path tokens, whether bootctl reports
         # $BOOT, a mounted absolute ESP path or the ESP-relative path. Reject
@@ -3161,18 +3325,35 @@ data:
             # systemd names the signed-policy public key "tpm2_pubkey" (older: "tpm2-pubkey").
             any(type(token.get(name)) is str and len(token[name]) > 0 for name in ("tpm2_pubkey", "tpm2-pubkey"))
             for token in entries.values()), "tpm_token")
-        spec, transport, booted, version, staged, rollback = status_fields(guest_status())
+        status = guest_status()
+        spec, transport, booted, version, staged, rollback = status_fields(status)
+        if m.get("rollback_hold"):
+            image = "image_n_plus_1" if phase in ("boot-n-plus-1", "rollback") else "image_n"
+            require(booted == m[image].rsplit(":", 1)[-1], "booted_digest")
+            if phase == "boot-n":
+                require(staged is None, "staged_image")
+                require(status["status"].get("rollbackQueued", False) is False, "rollback_hold")
         action = marker = None
         if phase == "stage":
             # Attest the pre-action N boot before invoking the shipped updater.
             require(booted == m["image_n"].rsplit(":", 1)[-1] and version == m["version_n"]
                     and spec == m["target_ref"] and transport == "registry" and staged is None and rollback is None, "booted_image")
-            guest_command(["/usr/libexec/bootc-update-stage"], "updater", timeout=action_timeout("updater"))
-            spec, transport, booted, version, staged, rollback = status_fields(guest_status())
-            marker_text = GUEST_PATHS["update_check"].read_text()
-            require(len(marker_text) <= 4096 and "outcome=staged" in marker_text.splitlines(), "stage_outcome")
-            with GUEST_PATHS["update_staged"].open("rb") as source:
-                staged_marker(m, source.read(4097))
+            if m.get("rollback_hold"):
+                outcomes = run_updater("updater", action_timeout("updater_timeout"))
+                spec, transport, booted, version, staged, rollback = status_fields(guest_status())
+                require(outcomes == [b"outcome=staged"], "stage_outcome")
+            else:
+                guest_command(["/usr/libexec/bootc-update-stage"], "updater", timeout=action_timeout("updater"))
+                spec, transport, booted, version, staged, rollback = status_fields(guest_status())
+                marker_text = GUEST_PATHS["update_check"].read_text()
+                require(len(marker_text) <= 4096 and "outcome=staged" in marker_text.splitlines(), "stage_outcome")
+            try:
+                with GUEST_PATHS["update_staged"].open("rb") as source:
+                    staged_marker(m, source.read(4097))
+            except OSError as exc:
+                if not m.get("rollback_hold"):
+                    raise
+                raise GateError("stage_marker") from exc
             action, marker = "staged", m["image_n_plus_1"].rsplit(":", 1)[-1]
         elif phase == "rollback":
             require(booted == m["image_n_plus_1"].rsplit(":", 1)[-1] and version == m["version_n_plus_1"]
@@ -3182,6 +3363,9 @@ data:
             # deployment bookkeeping, not the currently running boot.
             guest_command(["bootc", "rollback"], "rollback_action", timeout=action_timeout("rollback_action"))
             action = "rolled-back"
+            if m.get("rollback_hold"):
+                challenge_queued_rollback(booted, rollback, lambda: action_timeout("updater_timeout"))
+                action = "rollback-held"
         # After the update/rollback action, so this boot's reads are all counted.
         # -q drops the "-- No entries --" banner; empty or banner-only output means
         # no kernel entry was read, which must not count as zero errors.
@@ -4327,8 +4511,8 @@ data:
                 m = load(argv[1])
                 save(argv[2], m)
                 print(sha(canonical(m)))
-            elif argv[0] == "preflight" and len(argv) == 3:
-                preflight(load(argv[1], frozen=True), argv[2])
+            elif argv[0] == "preflight" and len(argv) in (3, 4):
+                preflight(load(argv[1], frozen=True), argv[2], *argv[3:])
             elif argv[0] == "tag" and len(argv) == 4:
                 tag(load(argv[1], frozen=True), argv[2], argv[3])
             elif argv[0] == "phase" and len(argv) == 7:
@@ -4379,9 +4563,9 @@ data:
                     raise GateError("report_code") from exc
                 exec(code, scope)
                 return scope["main"](argv[1])
-            elif argv[0] == "kmsg-join" and len(argv) == 2:
+            elif argv[0] in ("kmsg-join", "kmsg-join-upgrade") and len(argv) == 2:
                 # lab#177: after the serial slice is written, before any parser.
-                kmsg_join(argv[1])
+                kmsg_join(argv[1], fit=argv[0] == "kmsg-join-upgrade")
             else:
                 raise GateError("usage")
             return 0
@@ -6750,3 +6934,346 @@ data:
       (( SECONDS < end )) || { echo "intake did not answer" >&2; exit 4; }
       sleep 3
     done
+  snow-upgrade.py: |
+    """Observe only the scheduled Snow latest poll and serve one replaceable queue slot."""
+    import http.client
+    import json
+    import re
+    import ssl
+    import sys
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+
+    CM = "/api/v1/namespaces/argo/configmaps"
+    WF = "/apis/argoproj.io/v1alpha1/namespaces/argo/workflows"
+    CRON = "/apis/argoproj.io/v1alpha1/namespaces/argo/cronworkflows/snow-latest-upgrade"
+    STATE = "snow-latest-upgrade-state"  # runtime state, not an Argo CD object
+    POLL = "image-poll-snow-latest"
+    WORKER = "snow-upgrade-worker"
+    REPO = "ghcr.io/frostyard/snow"
+    QUEUE_LIMIT = timedelta(hours=18)
+    DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+    NAME = re.compile(r"sup-[0-9a-f]{32}")
+    TERMINAL = ("Succeeded", "Failed", "Error")
+    DISPATCH_REASONS = ("packages_unavailable", "claim_unavailable", "nothing_waiting", "upgrade_suspended")
+
+
+    class UpgradeSuspended(Exception):
+        pass
+
+
+    def iso_time(now):
+        return now.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+    def when(stamp):
+        return datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+    def get(path, method="GET", body=None):
+        sa = Path("/var/run/secrets/kubernetes.io/serviceaccount")
+        conn = http.client.HTTPSConnection("kubernetes.default.svc", timeout=20,
+                                           context=ssl.create_default_context(cafile=str(sa / "ca.crt")))
+        headers = {"Authorization": "Bearer " + (sa / "token").read_text().strip(),
+                   "Content-Type": "application/merge-patch+json" if method == "PATCH" else "application/json"}
+        try:
+            conn.request(method, path, None if body is None else json.dumps(body), headers)
+            resp = conn.getresponse()
+            if resp.status not in (200, 201, 404, 409):
+                raise RuntimeError(f"Kubernetes {method} failed: HTTP {resp.status}")
+            return resp.status, json.load(resp)
+        finally:
+            conn.close()
+
+
+    def mutate(change):
+        # Both observers and workers write. Compare resourceVersion and retry only
+        # conflicts. If the response is lost, do not run an unconfirmed claim.
+        for _ in range(5):
+            code, cm = get(f"{CM}/{STATE}")
+            if code == 404:
+                code, _ = get(CM, "POST", {"apiVersion": "v1", "kind": "ConfigMap",
+                                           "metadata": {"name": STATE, "namespace": "argo"}, "data": {}})
+                if code in (201, 409):
+                    continue
+                raise RuntimeError("cannot create queue")
+            stored = cm.get("data", {}).get("queue")
+            state = json.loads(stored) if stored else {"seen": [], "records": [], "pending": None}
+            result = change(state)
+            queue = json.dumps(state, separators=(",", ":"))
+            if queue == stored:
+                return result
+            # Retain claimed digest IDs across Workflow TTL. Fail closed if the
+            # durable ledger fills rather than evicting IDs and repeating a VM.
+            if len(queue) > 900_000:
+                raise RuntimeError("upgrade state capacity reached")
+            code, _ = get(f"{CM}/{STATE}", "PATCH", {
+                "metadata": {"resourceVersion": cm["metadata"]["resourceVersion"]},
+                "data": {"queue": queue},
+            })
+            if code == 200:
+                return result
+            if code != 409:
+                raise RuntimeError("upgrade queue state disappeared")
+        raise RuntimeError("upgrade queue update conflicted")
+
+
+    def observations(workflows):
+        for w in workflows:
+            meta = w["metadata"]
+            if not any(r.get("kind") == "CronWorkflow" and r.get("name") == POLL and r.get("controller")
+                       for r in meta.get("ownerReferences", [])):
+                continue
+            if w["spec"].get("workflowTemplateRef") != {"name": "image-poller"}:
+                continue
+            for node in w.get("status", {}).get("nodes", {}).values():
+                if node.get("templateName") != "fetch-remote" or node.get("phase") != "Succeeded":
+                    continue
+                for p in node.get("outputs", {}).get("parameters", []):
+                    value = p.get("value", "")
+                    if p["name"] == "digest" and (value == "none" or DIGEST.fullmatch(value)):
+                        uid = meta["uid"].replace("-", "")
+                        if re.fullmatch(r"[0-9a-f]{32}", uid):
+                            yield node["finishedAt"], uid, value
+
+
+    def observe(state, polls, now):
+        # Never reconstruct a pair from old poll objects on the first observation
+        # after state loss. Nothing here reads or mutates the smoke checkpoint.
+        cursor = state.get("cursor", "")
+        polls = [p for p in sorted(polls) if p[0] > cursor]
+        if not cursor:
+            polls = polls[-1:]
+        for stamp, uid, digest in polls:
+            state["cursor"] = stamp
+            previous = state.get("last")
+            if not isinstance(previous, str) or not DIGEST.fullmatch(previous):
+                previous = None
+            if digest == previous:
+                continue
+            record = {"id": uid, "observed": stamp, "from": previous, "to": digest,
+                      "reason": "waiting"}
+            if digest == "none":
+                record.update(to=None, reason="registry-unavailable")
+            else:
+                if state["pending"]:
+                    state["pending"]["reason"] = "superseded"
+                    state["pending"] = None
+                state["last"] = digest
+                if previous is None:
+                    record["reason"] = "nothing to compare with"
+                elif digest in state["seen"]:
+                    record["reason"] = "already tested or attempted"
+                else:
+                    state["pending"] = record
+            state["records"].append(record)
+        expire(state, now)
+        state["records"] = [r for r in state["records"] if now - when(r["observed"]) < timedelta(days=7)]
+
+
+    def expire(state, now):
+        if state["pending"] and now - when(state["pending"]["observed"]) >= QUEUE_LIMIT:
+            state["pending"]["reason"] = "queue timeout"
+            state["pending"] = None
+
+
+    def with_pending(state, update):
+        # Store one pointer, not a copy that could diverge from the public record.
+        pending = state["pending"]
+        state["pending"] = next((r for r in state["records"] if r["id"] == pending), None)
+        result = update(state)
+        state["pending"] = state["pending"]["id"] if state["pending"] else None
+        return result
+
+
+    def worker(uid):
+        name = "sup-" + uid
+        if not NAME.fullmatch(name):
+            raise ValueError("invalid observation ID")
+        return {"apiVersion": "argoproj.io/v1alpha1", "kind": "Workflow",
+                "metadata": {"name": name, "namespace": "argo", "labels": {"snosi.io/trigger": WORKER}},
+                "spec": {"serviceAccountName": "argo", "workflowTemplateRef": {"name": "run-snow-bootc-lifecycle"},
+                         "entrypoint": "observed", "onExit": "cleanup-upgrade", "activeDeadlineSeconds": 129600}}
+
+
+    def read_workflows():
+        code, result = get(WF)
+        if code != 200:
+            raise RuntimeError("cannot read polls")
+        return result["items"]
+
+
+    def dispatch_failure(record, workflow):
+        """Save the terminal dispatch outcome without marking its digest attempted."""
+        record["reason"] = "worker failed before claim"
+        record["failedDispatch"] = workflow["metadata"]["name"]
+        record["dispatchFinished"] = workflow["status"].get("finishedAt")
+        for node in (workflow.get("status", {}).get("nodes") or {}).values():
+            if node.get("templateName") != "run" or node.get("type") != "Pod":
+                continue
+            for param in (node.get("outputs") or {}).get("parameters", []):
+                summary = param.get("value") or ""
+                if param["name"] != "result" or not summary.startswith("BLOCKED: "):
+                    continue
+                code = summary.removeprefix("BLOCKED: ").split(";", 1)[0]
+                if code in DISPATCH_REASONS:
+                    record["reason"] = code
+                elif code.startswith("tool_unavailable:"):
+                    record["reason"] = "worker tools unavailable"
+
+
+    def reconcile(now):
+        workflows = read_workflows()
+        polls = list(observations(workflows))
+
+        def update(state):
+            claimed = {r.get("workflow") for r in state["records"]}
+            workers = {w["metadata"]["name"]: w for w in workflows
+                       if w["metadata"].get("labels", {}).get("snosi.io/trigger") == WORKER
+                       and w["metadata"]["name"] not in claimed}
+            pending = state["pending"]
+            if pending:
+                attempt = workers.get("sup-" + pending["id"])
+                if attempt and attempt.get("status", {}).get("phase") in TERMINAL:
+                    dispatch_failure(pending, attempt)
+                    state["pending"] = None
+            observe(state, polls, now)
+            if not state["pending"]:
+                return
+            request = worker(state["pending"]["id"])
+            attempt = workers.get(request["metadata"]["name"])
+            if attempt and attempt.get("status", {}).get("phase") in TERMINAL:
+                dispatch_failure(state["pending"], attempt)
+                state["pending"] = None
+                return
+            if any(w.get("status", {}).get("phase") not in TERMINAL for w in workers.values()):
+                return  # One unclaimed waiter; it will use the latest pair.
+            return request
+
+        request = mutate(lambda state: with_pending(state, update))
+        if request:
+            code, _ = get(WF, "POST", request)
+            if code not in (201, 409):
+                raise RuntimeError("cannot create lifecycle worker")
+
+
+    def claim(name, now, polls=None):
+        if not NAME.fullmatch(name):
+            raise ValueError("invalid lifecycle worker name")
+        status, cron = get(CRON)
+        if status != 200:
+            raise RuntimeError("cannot read upgrade suspend switch")
+        suspend = cron["spec"].get("suspend", False)
+        if suspend is True:
+            raise UpgradeSuspended
+        if suspend is not False:
+            raise ValueError("invalid upgrade suspend switch")
+        if polls is None:
+            polls = list(observations(read_workflows()))
+
+        def take(state):
+            if any(r.get("workflow") == name for r in state["records"]):
+                return None  # Never attach more than one attempted pair to this worker.
+            # Include a poll completed since the last reconciliation before
+            # starting a VM. resourceVersion protects concurrent replacements.
+            observe(state, polls, now)
+            record = state["pending"]
+            if record:
+                if record["to"] in state["seen"]:
+                    raise RuntimeError("candidate already claimed")
+                record.update(workflow=name, started=iso_time(now), reason="result pending")
+                state["seen"].append(record["to"])
+                state["pending"] = None
+            return record
+
+        return mutate(lambda state: with_pending(state, take))
+
+
+    def manifest(record, qa):
+        info = []
+        for field in ("from", "to"):
+            digest = record[field]
+            if not DIGEST.fullmatch(digest):
+                raise ValueError("invalid digest")
+            image = f"{REPO}@{digest}"
+            labels = qa.image_info(image)["Labels"]
+            version = labels["org.opencontainers.image.version"]
+            if not re.fullmatch(r"[0-9]{14}", version):
+                raise ValueError("invalid Snow version")
+            info.append((image, version, f"{REPO}:{version}"))
+        # This is discovery, not trust. qa.preflight authenticates the index,
+        # hashes and embedded keys, cosign signatures and both immutable tags
+        # *before* using any media. URLs are built only from fixed roots and digits.
+        entries = qa.inspect(["curl", "-fsSL", "--max-time", "60", "--max-filesize", "1048576",
+                              qa.ISO_BASE + "SHA256SUMS"], "iso_index_discovery")
+        if len(entries) > 1_048_576:
+            raise ValueError("ISO index exceeds limit")
+        versions = re.findall(rb"(?m)^([a-f0-9]{64}) [ *]snosi-installer_([0-9]{14})_x86-64\.iso$", entries)
+        checksum, iso_version = max(versions, key=lambda entry: entry[1])
+        n, n1 = info
+        return qa.normalize(dict(
+            family="snow", product="snow", image_n=n[0], version_n=n[1], version_tag_n=n[2],
+            image_n_plus_1=n1[0], version_n_plus_1=n1[1], version_tag_n_plus_1=n1[2], target_ref=n1[2],
+            iso_url=qa.ISO_BASE + f"snosi-installer_{iso_version.decode()}_x86-64.iso",
+            iso_sha256=checksum.decode(), iso_version=iso_version.decode(), snosi_commit=qa.SNOSI_COMMIT,
+            index_key_sha256="977fe2de56de82dab559709178bbf335a28cc648237c69cb88ee3de008c0fc97",
+            cosign_key_sha256="3e79750429976e1f1a01cb2a71d0aa1caf61ad918302553b2a8df397c4514fc5",
+            mok_cert_sha256="0446e4780b809711af17934da0b5a39487da1da35d1fe7dbaae5e7f9f39545b4",
+            trust_fingerprint=qa.FINGERPRINT, secureboot=True, encryption="tpm2-luks-passphrase",
+            timeouts=qa.LIMITS, rollback_hold=True,
+        ))
+
+
+    if __name__ == "__main__":
+        action, *args = sys.argv[1:]
+        now = datetime.now(timezone.utc)
+        try:
+            if action == "reconcile":
+                reconcile(now)
+            elif action == "claim":
+                record = claim(args[0], now)
+                if record:
+                    print(json.dumps(record))
+            elif action == "manifest":
+                import qa
+                print(json.dumps(manifest(json.loads(Path(args[0]).read_text()), qa)))
+            else:
+                raise ValueError("unknown action")
+        except UpgradeSuspended:
+            sys.exit(3)
+        except Exception as err:
+            # No raw Kubernetes/registry response, credentials or URLs in logs.
+            print(f"Snow upgrade {action}: {type(err).__name__}", file=sys.stderr)
+            sys.exit(1)
+  cleanup-upgrade.py: |
+    import json
+    import os
+    import re
+    import subprocess
+    import time
+    from pathlib import Path
+
+    def run():
+        name, uid = os.environ["WORKFLOW_NAME"], os.environ["WORKFLOW_UID"]
+        if not re.fullmatch(r"sup-(?:[a-f0-9]{32}|proof-[a-z0-9]{1,20})", name) or not re.fullmatch(r"[a-f0-9-]{36}", uid):
+            raise ValueError("unexpected upgrade workflow identity")
+        vm = "snow-qa-" + name
+        for attempt in range(4):
+            try:
+                raw = subprocess.check_output(["incus", "list", "--format=json"], timeout=30)
+                matches = [i for i in json.loads(raw) if i["name"] == vm]
+                if not matches:
+                    Path(f"/var/lib/snosi-lab/iso/snow-qa-{name}.iso").unlink(missing_ok=True)
+                    return
+                if len(matches) != 1 or matches[0]["type"] != "virtual-machine" or matches[0]["config"].get("user.snow-upgrade") != uid:
+                    raise ValueError("not the upgrade workflow's VM")
+                if attempt < 3:
+                    subprocess.run(["incus", "delete", "--force", vm], timeout=60, check=True)
+            except (subprocess.SubprocessError, OSError):
+                pass
+            if attempt < 3:
+                time.sleep(10)
+        raise RuntimeError("upgrade VM cleanup unconfirmed")
+
+    if __name__ == "__main__":
+        run()

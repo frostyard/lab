@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Apply the documented Snow upgrade decision table in the collector. Treat transient STOPPED and unavailable or truncated console data as observations, not verdicts; check VM reachability independently at the report deadline.",
+  "evidence": "Blocking review of 4bb0dfa0",
+  "promoted_to": ""
+}

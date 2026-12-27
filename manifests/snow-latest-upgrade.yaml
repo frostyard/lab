@@ -1,0 +1,18 @@
+# Consume the existing Snow poll's digest observations, not its smoke verdict.
+apiVersion: argoproj.io/v1alpha1
+kind: CronWorkflow
+metadata:
+  name: snow-latest-upgrade
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: lab
+spec:
+  suspend: false
+  schedules: ["5,20,35,50 * * * *"]
+  timezone: UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  workflowSpec:
+    serviceAccountName: argo
+    workflowTemplateRef:
+      name: observe-snow-latest-upgrade

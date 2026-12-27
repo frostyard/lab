@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Test the observed and proof entrypoints through the runner and exercise the guest rollback challenge and the final rollbackQueued check. Assert the VM owner mark on creation.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

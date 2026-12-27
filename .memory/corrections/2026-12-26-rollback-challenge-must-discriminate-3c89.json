@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "A successful updater exit while its followed tag is already booted does not prove a rollback hold. Require a fresh rollback-queued receipt and test the pre-fix pull-first behavior.",
+  "evidence": "Blocking review of 80674c41",
+  "promoted_to": ""
+}

@@ -4,12 +4,57 @@ metadata:
   name: run-snow-bootc-lifecycle
   namespace: argo
   annotations:
-    description: Manually invoked advisory Snow, Floe, Snowfield or Sundog lifecycle probe (the product comes from the manifest); never a release gate.
+    description: Advisory Snow, Floe, Snowfield or Sundog lifecycle probe (the product comes from the manifest); never a release gate.
 spec:
   entrypoint: run
+  arguments:
+    parameters:
+    - name: manifest-json
+      value: ""
+    - name: keep-vm-on-failure
+      value: "false"
   # Includes semaphore queue time before the 17h entrypoint deadline starts.
   activeDeadlineSeconds: 64800
   templates:
+  - name: observed
+    steps:
+    - - name: lifecycle
+        template: run
+        arguments:
+          parameters:
+          - {name: manifest-json, value: ""}
+          - {name: upgrade-mode, value: observed}
+  - name: proof
+    steps:
+    - - name: lifecycle
+        template: run
+        arguments:
+          parameters:
+          - {name: manifest-json, value: "{{workflow.parameters.manifest-json}}"}
+          - {name: upgrade-mode, value: proof}
+        hooks:
+          exit:
+            template: cleanup-upgrade
+  - name: cleanup-upgrade
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: "true"
+    activeDeadlineSeconds: 420
+    container:
+      image: docker.io/library/python:3.13-slim-trixie
+      command: [python3, /opt/snow-qa/cleanup-upgrade.py]
+      env:
+      - {name: WORKFLOW_NAME, value: "{{workflow.name}}"}
+      - {name: WORKFLOW_UID, value: "{{workflow.uid}}"}
+      - {name: PATH, value: "/usr/incus/bin:/usr/local/bin:/usr/bin:/bin"}
+      - {name: LD_LIBRARY_PATH, value: /usr/incus/lib}
+      resources:
+        requests: {cpu: 100m, memory: 128Mi}
+        limits: {cpu: 500m, memory: 256Mi}
+      volumeMounts:
+      - {name: scripts, mountPath: /opt/snow-qa, readOnly: true}
+      - {name: incus-bin, mountPath: /usr/incus, readOnly: true}
+      - {name: incus-sock, mountPath: /var/lib/incus/unix.socket}
+      - {name: iso-cache, mountPath: /var/lib/snosi-lab/iso}
   - name: run
     # Max guest windows plus host margins, two ISO downloads, preflight,
     # provisioning, five bounded shutdown waits and teardown; 17h leaves >10% headroom.
@@ -26,8 +71,18 @@ spec:
       - name: manifest-json
       - name: keep-vm-on-failure
         value: "false"
+      - name: upgrade-mode
+        value: manual
     outputs:
       parameters:
+      - name: upgrade-pair
+        valueFrom:
+          path: /tmp/results/upgrade-pair.txt
+          default: "unknown"
+      - name: upgrade-step
+        valueFrom:
+          path: /tmp/results/upgrade-step.txt
+          default: "unknown"
       - name: result
         valueFrom:
           path: /tmp/results/result-summary.txt
@@ -70,6 +125,10 @@ spec:
         value: "{{inputs.parameters.manifest-json}}"
       - name: KEEP_VM_ON_FAILURE
         value: "{{inputs.parameters.keep-vm-on-failure}}"
+      - name: UPGRADE_MODE
+        value: "{{inputs.parameters.upgrade-mode}}"
+      - name: WORKFLOW_UID
+        value: "{{workflow.uid}}"
       - name: WORKFLOW_NAME
         value: "{{workflow.name}}"
       - name: PATH

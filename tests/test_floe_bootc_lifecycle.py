@@ -569,7 +569,7 @@ def test_preflight_accepts_forky_tags_and_the_1_17_4_assembly(qa, tmp_path, monk
     qa.check_state(m, data)
 
 
-@pytest.mark.parametrize("assembly", ["bootc-1.17.5-storage-digest-v1", "bootc-1.17.4-storage-digest-v2",
+@pytest.mark.parametrize("assembly", ["bootc-1.17.6-storage-digest-v1", "bootc-1.17.4-storage-digest-v2",
                                       "bootc-1.17.4-storage-digest-v1-forky"])
 def test_preflight_rejects_an_unknown_assembly_on_a_forky_image(qa, tmp_path, monkeypatch, assembly):
     m = forky_tags(floe_preflight_manifest(), "", "forky-")
@@ -661,7 +661,7 @@ def test_floe_five_phase_chain_rejects_reused_boot_identity(floe_world, qa, tmp_
 def test_floe_guest_probe_emits_a_floe_record_and_checks_the_floe_policy(floe_world, qa, tmp_path, monkeypatch, phase):
     # The guest runs the same probe: the policy check takes the Floe repository.
     snow.test_guest_stage_probes_and_emits_allowlisted_single_record(
-        qa, tmp_path, monkeypatch, phase, snow.CLEAN_JOURNAL, 0)
+        qa, tmp_path, monkeypatch, phase, None, snow.CLEAN_JOURNAL, 0)
 
 
 def test_guest_refuses_a_policy_that_does_not_sign_floe(floe_world, qa, tmp_path, monkeypatch):
@@ -670,7 +670,7 @@ def test_guest_refuses_a_policy_that_does_not_sign_floe(floe_world, qa, tmp_path
     monkeypatch.setattr(snow, "SHIPPED_POLICY", policy)
     with pytest.raises(qa.GateError, match="^policy$"):
         snow.test_guest_stage_probes_and_emits_allowlisted_single_record(
-            qa, tmp_path, monkeypatch, "stage", snow.CLEAN_JOURNAL, 0)
+            qa, tmp_path, monkeypatch, "stage", None, snow.CLEAN_JOURNAL, 0)
 
 
 # 7. One full mocked run.sh pass.
@@ -700,13 +700,15 @@ def test_run_script_passes_five_fresh_boots_with_a_floe_manifest(floe_world, qa,
 
 def test_run_script_has_no_product_input_and_template_keeps_its_inputs():
     template = yaml.safe_load(TEMPLATE.read_text())
-    assert "arguments" not in template["spec"]
+    assert {p["name"] for p in template["spec"]["arguments"]["parameters"]} == {
+        "manifest-json", "keep-vm-on-failure"}
     assert "Floe" in template["metadata"]["annotations"]["description"]
     for entry in template["spec"]["templates"]:
         names = [item["name"] for item in entry.get("inputs", {}).get("parameters", [])]
         assert "product" not in names
         if entry["name"] == template["spec"]["entrypoint"]:
-            assert names == ["manifest-json", "keep-vm-on-failure"]
+            assert names == ["manifest-json", "keep-vm-on-failure", "upgrade-mode"]
+            assert entry["inputs"]["parameters"][-1]["value"] == "manual"
 
 
 # 8. The guest is headless-safe.

@@ -37,6 +37,7 @@ Docs are split by the question they answer
 - [0021 — Run data publishes to the `data/runs` branch, not to `main`](adr/0021-run-data-publishes-to-the-data-runs-branch.md) (supersedes decision 4 of 0004)
 - [0022 — The `:forky` stream polls join the product roster](adr/0022-forky-stream-polls-join-the-product-roster.md) (amends the roster of 0011)
 - [0023 — Require scenario evidence for container QA](adr/0023-require-scenario-evidence-for-container-qa.md) (adds an enforcement site to 0010 and amends the outcome rules of 0011)
+- [0024 — Check Snow upgrades after observing latest](adr/0024-check-snow-upgrades-after-observing-latest.md)
 
 Org-wide decisions binding this repo: [org-adrs.md](org-adrs.md).
 

@@ -590,7 +590,7 @@ def test_preflight_accepts_1_17_1_and_1_17_3_assemblies_and_records_both(qa, tmp
 
 
 @pytest.mark.parametrize("which", ["assembly_n", "assembly_n_plus_1"])
-@pytest.mark.parametrize("assembly", ["bootc-1.17.2-storage-digest-v1", "bootc-1.17.5-storage-digest-v1",
+@pytest.mark.parametrize("assembly", ["bootc-1.17.2-storage-digest-v1", "bootc-1.17.6-storage-digest-v1",
                                       "bootc-1.17.3-storage-digest-v2", "bootc-1.16.8-storage-digest-v2",
                                       "bootc-1.17.1-storage-digest", "bootc-1.16.8-storage-digest-v1-extra"])
 def test_preflight_rejects_an_unlisted_assembly_label(qa, tmp_path, monkeypatch, which, assembly):
@@ -603,6 +603,28 @@ def test_preflight_rejects_an_unlisted_assembly_label(qa, tmp_path, monkeypatch,
     with pytest.raises(qa.GateError, match="^oci_assembly$"):
         qa.preflight(m, checked)
     assert not checked.exists()
+
+
+@pytest.mark.parametrize("mode,hold", [(None, False), (None, True), ("observed", True), ("proof", True)])
+def test_preflight_1_17_5_assembly_requires_explicit_upgrade_mode(qa, tmp_path, monkeypatch, capsys, mode, hold):
+    m = preflight_manifest()
+    if hold:
+        m.update(rollback_hold=True, target_ref=m["version_tag_n_plus_1"])
+    manifest_file = tmp_path / "manifest.json"
+    manifest_file.write_bytes(qa.canonical(m))
+    checked = tmp_path / "checks.json"
+    assembly = "bootc-1.17.5-storage-digest-v1"
+    monkeypatch.setattr(qa.subprocess, "run", lambda args, **kwargs: fake_inspector(
+        args, m, None, assembly_n_plus_1=assembly, **kwargs))
+    command = ["preflight", str(manifest_file), str(checked)]
+    if mode is None:
+        assert qa.main(command) == 1
+        assert capsys.readouterr().err.strip() == "qa_failed:oci_assembly"
+        assert not checked.exists()
+    else:
+        assert qa.main(command + [mode]) == 0
+        assert json.loads(checked.read_text())["assembly_n_plus_1"] == assembly
+        qa.tag(m, "before-stage", checked)
 
 
 def test_signed_index_subkey_accepts_pinned_primary(qa, tmp_path, monkeypatch):
@@ -1032,10 +1054,13 @@ NO_KERNEL_ENTRY = None  # expected value: the guest must refuse to attest a coun
     (b"", NO_KERNEL_ENTRY), (b"-- No entries --\n", NO_KERNEL_ENTRY),
     (b"  \n-- No entries --  \n", NO_KERNEL_ENTRY),
 ])
-@pytest.mark.parametrize("phase", ["stage", "rollback"])
-def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, monkeypatch, phase, journal, expected):
+@pytest.mark.parametrize("phase,hold_fault", [("stage", None), ("rollback", None),
+    ("rollback", "held"), ("rollback", "updater_error"), ("boot-n", "cleared"), ("boot-n", "still_queued")])
+def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, monkeypatch, phase, hold_fault, journal, expected):
     normalized, checks = phase_files(tmp_path, qa)
     m = manifest()
+    if hold_fault:
+        m.update(rollback_hold=True, target_ref=m["version_tag_n_plus_1"])
     m["cosign_key_sha256"] = hashlib.sha256(b"public-key").hexdigest()
     normalized.write_bytes(qa.canonical(m))
     state = json.loads(checks.read_text())
@@ -1045,14 +1070,17 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     credentials = tmp_path / "credentials"
     credentials.mkdir()
     for key, value in {"phase": phase, "nonce": NONCE, "image_n": f"{REPO}@sha256:{N}",
-                        "image_n_plus_1": f"{REPO}@sha256:{NEXT}", "target_ref": f"{REPO}:qa-controlled"}.items():
+                        "image_n_plus_1": f"{REPO}@sha256:{NEXT}", "target_ref": m["target_ref"]}.items():
         (credentials / key).write_text(value + "\n")
     (credentials / "unit_started").write_text("900.00\n")
     monkeypatch.setattr(qa, "GUEST_MANIFEST", normalized, raising=False)
-    status = {"spec": {"image": {"image": f"{REPO}:qa-controlled", "transport": "registry" if phase == "stage" else "containers-storage"}},
-              "status": {"booted": {"image": {"imageDigest": "sha256:" + (N if phase == "stage" else NEXT),
-                                              "version": "20260923000000" if phase == "stage" else "20260924000000"}},
-                         "staged": None, "rollback": None if phase == "stage" else {"image": {"imageDigest": "sha256:" + N}}}}
+    status = {"spec": {"image": {"image": m["target_ref"],
+                                "transport": "containers-storage" if phase == "rollback" else "registry"}},
+              "status": {"booted": {"image": {"imageDigest": "sha256:" + (NEXT if phase == "rollback" else N),
+                                              "version": m["version_n_plus_1" if phase == "rollback" else "version_n"]}},
+                         "staged": None, "rollback": None if phase == "stage" else
+                         {"image": {"imageDigest": "sha256:" + (N if phase == "rollback" else NEXT)}},
+                         "rollbackQueued": hold_fault == "still_queued"}}
     root = tmp_path / "root"
     root.mkdir()
     (root / "boot_id").write_text("12345678-1234-4234-8234-123456789abc\n")
@@ -1079,11 +1107,14 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     calls = []
     clock = [1000]
 
+    updater = ["/usr/libexec/bootc-update-stage"]
+    action = (updater if phase == "stage" else ["bootc", "rollback"] if phase == "rollback" else None)
+
     def fake_run(args, **kwargs):
         calls.append(args)
         assert kwargs.get("capture_output") and not kwargs.get("shell")
         phase_budget = m["timeouts"]["stage" if phase == "stage" else "reboot"]
-        if args[:2] == ["podman", "pull"] or args in (["/usr/libexec/bootc-update-stage"], ["bootc", "rollback"]):
+        if args[:2] == ["podman", "pull"] or args == action or args == updater:
             assert kwargs["timeout"] == phase_budget - 120 - (clock[0] - 900)
         else:
             assert kwargs["timeout"] == 120
@@ -1095,12 +1126,22 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
             return subprocess.CompletedProcess(args, 0, b"", b"")
         if args[:2] == ["podman", "image"]:
             return subprocess.CompletedProcess(args, 0, ("sha256:" + NEXT).encode(), b"")
-        if args[0] == "/usr/libexec/bootc-update-stage":
+        if args == updater:
+            # Only the upgrade modes clear a receipt before running the updater.
+            assert (root / "update-check").exists() == (not hold_fault)
+            if phase == "rollback":
+                assert status["status"]["rollbackQueued"] is True
+                (root / "update-check").write_text("outcome=rollback-queued\n")
+                return subprocess.CompletedProcess(args, int(hold_fault == "updater_error"), b"", b"")
             status["spec"]["image"]["transport"] = "containers-storage"
             status["status"]["staged"] = {"image": {"imageDigest": "sha256:" + NEXT}}
+            (root / "update-check").write_text("outcome=staged\n")
             return subprocess.CompletedProcess(args, 0, b"", b"")
         if args == ["bootc", "rollback"]:
-            status["status"]["rollback"] = {"image": {"imageDigest": "sha256:" + NEXT}}
+            if hold_fault:
+                status["status"]["rollbackQueued"] = True
+            else:
+                status["status"]["rollback"] = {"image": {"imageDigest": "sha256:" + NEXT}}
             return subprocess.CompletedProcess(args, 0, b"", b"")
         if args[:2] == ["cryptsetup", "luksDump"]:
             return subprocess.CompletedProcess(args, 0, (root / "tokens.json").read_bytes(), b"")
@@ -1122,6 +1163,11 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
 
     monkeypatch.setattr(qa.subprocess, "run", fake_run)
     monkeypatch.setattr(qa, "guest_lockdown", lambda: True)
+    if hold_fault in ("still_queued", "updater_error"):
+        reason = "rollback_hold" if hold_fault == "still_queued" else "rollback_updater"
+        with pytest.raises(qa.GateError, match=f"^{reason}$"):
+            qa.guest(credentials)
+        return
     if expected is NO_KERNEL_ENTRY:
         with pytest.raises(qa.GateError, match="^fsverity_log$"):
             qa.guest(credentials)
@@ -1129,11 +1175,12 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     line = qa.guest(credentials)
     assert line.startswith("SNOW_QA_V1 ")
     payload = json.loads(base64.urlsafe_b64decode(line.split()[1] + "=="))
-    assert payload["action"] == ("staged" if phase == "stage" else "rolled-back")
-    assert payload["booted_digest"] == (N if phase == "stage" else NEXT)
-    assert payload["rollback_digest"] == (None if phase == "stage" else N)
-    assert payload["spec_image"] == f"{REPO}:qa-controlled"
-    assert payload["spec_transport"] == "containers-storage"   # observed, not normalized
+    assert payload["action"] == {"stage": "staged", "rollback": "rollback-held" if hold_fault else "rolled-back",
+                                 "boot-n": None}[phase]
+    assert payload["booted_digest"] == (NEXT if phase == "rollback" else N)
+    assert payload["rollback_digest"] == {"stage": None, "rollback": N, "boot-n": NEXT}[phase]
+    assert payload["spec_image"] == m["target_ref"]
+    assert payload["spec_transport"] == ("registry" if phase == "boot-n" else "containers-storage")
     # snosi#1130: FILE CORRUPTED lines plus suppressed-callback counts, read after the action.
     assert payload["fsverity_errors"] == expected
     # lab#174: the kept lines come from the same kernel log as the count.
@@ -1143,17 +1190,17 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     assert payload["lockdown_mode"] == "integrity"
     assert payload["cmdline_lockdown"] == "integrity"
     assert payload["cmdline"] == ["rw", "composefs=?<hex>", "lockdown=integrity", "console=tty0"]
-    assert calls.index(["journalctl", "-q", "-k", "-b", "--no-pager"]) > calls.index(
-        ["/usr/libexec/bootc-update-stage"] if phase == "stage" else ["bootc", "rollback"])
+    if action:
+        assert calls.index(["podman", "pull", m["target_ref"]]) < calls.index(action)
+        assert calls.index(action) < calls.index(["journalctl", "-q", "-k", "-b", "--no-pager"])
+    if hold_fault == "held":
+        assert calls.index(action) < calls.index(updater)
     assert "unattended" not in payload  # Host establishes freshness; guest cannot attest human absence.
     assert set(payload) == set(phase_record(phase))
     assert ["cryptsetup", "luksDump", "--dump-json-metadata", "/dev/vda3"] in calls
     assert ["bootctl", "--esp-path=" + str(esp), "--no-pager", "status"] in calls
     assert ["mount", "--no-mtab", "-t", "vfat", "-o", "ro,nosuid,nodev,noexec", "/dev/vda2", str(esp)] in calls
     assert ["umount", str(esp)] in calls
-    action = ["/usr/libexec/bootc-update-stage"] if phase == "stage" else ["bootc", "rollback"]
-    assert action in calls
-    assert calls.index(["podman", "pull", f"{REPO}:qa-controlled"]) < calls.index(action)
     serial = tmp_path / "serial-snapshot"
     serial.write_text("unrelated serial line\n" + line + "\n")
     assert qa.phase_verdict(m, phase, NONCE, "aaaaaaaa-1234-4234-8234-123456789abc", serial, checks) == payload["boot_id"]
@@ -1348,9 +1395,16 @@ def guest_payload(tmp_path):
     command = next(line.removeprefix("ExecStart=") for line in unit.splitlines() if line.startswith("ExecStart="))
     expanded = re.sub(r"%(%|s)", lambda m: "%" if m[1] == "%" else "/bin/bash", command)
     payload = shlex.split(expanded)[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
+    write_qa_credential(tmp_path, values["qa_b64"])
     return payload
+
+
+def write_qa_credential(tmp_path, b64):
+    credential = tmp_path / "run/credentials/@system/snow-qa.z"
+    credential.parent.mkdir(parents=True)
+    credential.write_bytes(base64.b64decode(b64))
 
 
 @pytest.mark.parametrize("guest_rc", [0, 1])
@@ -1380,7 +1434,8 @@ def test_host_waits_bounded_for_guest_shutdown_and_never_force_stops_between_pha
     assert 'fail guest_stop' not in script
     assert re.search(r'shutdown_budget=\$\(python3 -c .*\["timeouts"\]\["reboot"\]\).*\|\| fail manifest_read', loop)
     assert "shutdown_end=$((SECONDS + shutdown_budget + 150))" in loop
-    assert re.search(r"until vm_stopped; do\n\s+\(\( SECONDS < shutdown_end \)\) \|\| fail guest_shutdown\n\s+sleep 5\n\s+done", loop)
+    shutdown_wait = loop.split("until vm_stopped; do", 1)[1].split("\n  done", 1)[0]
+    assert re.search(r"if \(\( SECONDS >= shutdown_end \)\); then\n.*?fail guest_shutdown\n\s+fi\n\s+sleep 5", shutdown_wait, re.S)
     assert "while true" not in loop and "while :" not in loop
     # The wait follows the accepted record and precedes the next phase's baseline snapshot.
     assert loop.index("qa.py phase") < loop.index("until vm_stopped")
@@ -1414,11 +1469,12 @@ def test_run_unit_survives_systemd_specifiers_and_delivers_guest_credentials(tmp
     argv = shlex.split(expanded)
     assert argv[:2] == ["/bin/bash", "-ec"]
     payload = argv[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
     payload = payload.replace("python3 " + str(tmp_path / "opt/snow-qa/qa.py") + " guest " +
                               str(tmp_path / "run/snow-credentials") + " || true; systemctl --no-block poweroff", ":")
     assert "systemctl" not in payload   # never power off the test host
+    write_qa_credential(tmp_path, values["qa_b64"])
     assert subprocess.run(["bash", "-e", "-c", payload], capture_output=True, check=True).returncode == 0
     assert (tmp_path / "opt/snow-qa/qa.py").read_bytes() == b"test payload"
     for key, expected in (("phase", values["phase"]), ("nonce", values["nonce"]),
@@ -1433,7 +1489,7 @@ def test_guest_unit_records_uptime_before_bootstrap(tmp_path):
     assert assignment
     values = dict(phase="stage", nonce=NONCE, n=f"{REPO}@sha256:{N}",
                   next=f"{REPO}@sha256:{NEXT}", target=f"{REPO}:qa-controlled",
-                  qa_b64="not-base64", manifest_b64="e30=")
+                  manifest_b64="e30=")
     unit = subprocess.run(["bash", "-c", assignment.group().rsplit("  gb=", 1)[0] +
                            '\nprintf "%s" "$guestunit"'], env={**os.environ, **values},
                           capture_output=True, check=True, text=True).stdout
@@ -1442,7 +1498,7 @@ def test_guest_unit_records_uptime_before_bootstrap(tmp_path):
     assert not re.search(r"%(?![%s])|%(?:$)", command)
     expanded = re.sub(r"%(%|s)", lambda m: "%" if m[1] == "%" else "/bin/bash", command)
     payload = shlex.split(expanded)[2]
-    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/snow-qa.z"):
+    for path in ("/opt/snow-qa", "/run/snow-credentials", "/run/credentials/@system/snow-qa.z"):
         payload = payload.replace(path, str(tmp_path / path.lstrip("/")))
     uptime = tmp_path / "uptime"
     uptime.write_text("1234.56 789.00\n")
@@ -2540,7 +2596,7 @@ def test_guest_failure_console_reports_only_safe_gate_code(qa, tmp_path, monkeyp
 
 
 @pytest.mark.parametrize("damage", ["policy", "pull_failure", "pull_timeout", "pull_mismatch", "secure_boot", "tpm_unsigned", "tpm_pcrlock", "tpm_wrong_pcrs",
-                                    "marker", "outcome", "updater", "updater_timeout", "wrong_boot", "rollback_failure", "rollback_timeout", "pre_spec", "root_device_missing", "uki_other_entry", "uki_unmeasured", "uki_partial", "uki_prefixed", "esp_ambiguous", "esp_missing", "bls_wrong", "bls_linux", "pre_image_n", "pre_transport", "rollback_transport", "rollback_registry"])
+                                    "marker", "outcome", "updater", "updater_network", "updater_registry", "updater_timeout", "wrong_boot", "rollback_failure", "rollback_timeout", "pre_spec", "root_device_missing", "uki_other_entry", "uki_unmeasured", "uki_partial", "uki_prefixed", "esp_ambiguous", "esp_missing", "bls_wrong", "bls_linux", "pre_image_n", "pre_transport", "rollback_transport", "rollback_registry"])
 def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, monkeypatch, damage):
     m = manifest()
     m["cosign_key_sha256"] = hashlib.sha256(b"public-key").hexdigest()
@@ -2592,6 +2648,7 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
     if damage == "rollback_registry":
         status["spec"]["image"]["transport"] = "registry"   # N+1 came from the updater: containers-storage only
     calls = []
+    run = subprocess.run
 
     def fake_run(args, **kwargs):
         calls.append(args)
@@ -2599,7 +2656,10 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
         if ((damage == "pull_timeout" and args[:2] == ["podman", "pull"]) or
             (damage == "updater_timeout" and args == ["/usr/libexec/bootc-update-stage"]) or
             (damage == "rollback_timeout" and args == ["bootc", "rollback"])):
-            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+            return run(["sleep", "5"], **{**kwargs, "timeout": 0.05})
+        if damage in ("updater_network", "updater_registry") and args == ["/usr/libexec/bootc-update-stage"]:
+            (tmp_path / "update_check").write_text(f"outcome=failed\nerror_class={damage.removeprefix('updater_')}\n")
+            return run(["sh", "-c", "exit 1"], **kwargs)
         if args[:2] == ["bootc", "status"]:
             data = json.dumps(status).encode()
         elif args[:2] == ["podman", "image"]:
@@ -2623,6 +2683,8 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
         elif args[0] in ("mount", "umount"):
             data = b""
         elif args[0] == "/usr/libexec/bootc-update-stage":
+            if damage != "outcome":
+                (tmp_path / "update_check").write_text("outcome=staged\n")
             status["spec"]["image"]["transport"] = "containers-storage"
             status["status"]["staged"] = {"image": {"imageDigest": "sha256:" + NEXT}}
             data = b""
@@ -2644,13 +2706,25 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
     reasons = {"policy": "policy", "pull_failure": "policy_pull", "pull_timeout": "policy_pull", "pull_mismatch": "pull_digest",
                "secure_boot": "secure_boot", "tpm_unsigned": "tpm_token", "tpm_pcrlock": "tpm_token",
                "tpm_wrong_pcrs": "tpm_token", "marker": "stage_marker", "outcome": "stage_outcome",
-               "updater": "updater", "updater_timeout": "updater", "wrong_boot": "boot_identity", "rollback_failure": "rollback_action", "rollback_timeout": "rollback_action",
+               "updater": "updater", "updater_network": "updater", "updater_registry": "updater",
+               "updater_timeout": "updater", "rollback_timeout": "rollback_action",
+               "wrong_boot": "boot_identity", "rollback_failure": "rollback_action",
                "pre_spec": "booted_image", "pre_image_n": "booted_image", "pre_transport": "booted_image",
                "rollback_transport": "rollback_image", "rollback_registry": "rollback_image", "root_device_missing": "root_luks",
                "uki_other_entry": "uki", "uki_unmeasured": "uki", "uki_partial": "uki", "uki_prefixed": "uki", "esp_ambiguous": "esp_discovery",
                "esp_missing": "esp_discovery", "bls_wrong": "uki_bls", "bls_linux": "uki_bls"}
     with pytest.raises(qa.GateError, match="^" + reasons[damage] + "$"):
         qa.guest(creds)
+    if damage in ("updater_timeout", "updater_network", "updater_registry", "rollback_timeout"):
+        monkeypatch.setattr(qa, "publish", lambda marker: (tmp_path / "failure-marker").write_text(marker + "\n"))
+        assert qa.main(["guest", str(creds)]) == 1
+        await_fn = re.search(r"(?ms)^await\(\) \{\n.*?^\}$", run_script()).group()
+        commands = (await_fn + '\nUPGRADE_MODE=manual\nserial() { cp "$WORK/failure-marker" "$WORK/serial"; }\n'
+                    'fail() { echo "FAILED: $1"; exit 1; }\nblocked() { echo "BLOCKED: $1"; exit 1; }\n'
+                    'await SNOW_QA_V1 2\n')
+        result = run(["bash", "-c", commands], env={**os.environ, "WORK": str(tmp_path)},
+                     capture_output=True, text=True, timeout=5)
+        assert (result.returncode, result.stdout.strip()) == (1, "FAILED: guest_action_failed")
     if damage in ("pre_spec", "pre_image_n", "pre_transport", "uki_other_entry", "uki_unmeasured", "uki_partial", "uki_prefixed", "esp_ambiguous", "esp_missing", "bls_wrong", "bls_linux", "tpm_unsigned", "tpm_pcrlock", "tpm_wrong_pcrs"):
         assert ["/usr/libexec/bootc-update-stage"] not in calls
     if damage in ("rollback_transport", "rollback_registry"):
@@ -2708,7 +2782,7 @@ def test_guest_shell_requires_credentials_without_echoing_inputs(tmp_path):
     scripts = source_data()
     assert set(scripts) == {"guest.sh", "intake-lab.py", "intake-setup.sh", "login-setup.sh",
                             "problem-report-v1.json", "problems.py", "qa.py", "report-guest.py",
-                            "report.py", "run.sh"}
+                            "report.py", "run.sh", "snow-upgrade.py", "cleanup-upgrade.py"}
     guest = tmp_path / "guest.sh"
     guest.write_text(scripts["guest.sh"])
     no_creds = subprocess.run(["sh", str(guest)], capture_output=True, env={"PATH": "/usr/bin"}, check=False)
@@ -2934,13 +3008,14 @@ def test_manual_template_contract():
     assert "schedule" not in str(spec) and "cron" not in str(spec).lower()
     entry = next(t for t in spec["templates"] if t["name"] == spec["entrypoint"])
     assert entry["inputs"]["parameters"] == [
-        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"}]
+        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"},
+        {"name": "upgrade-mode", "value": "manual"}]
     assert entry["synchronization"]["semaphores"][0]["configMapKeyRef"]["key"] == "snosi-vm-qa"
     outputs = entry["outputs"]["parameters"]
     assert {o["valueFrom"]["path"] for o in outputs} == {
         "/tmp/results/result-summary.txt", "/tmp/results/checks.txt", "/tmp/results/fsverity.txt",
         "/tmp/results/first-login.txt", "/tmp/results/cmdline.txt", "/tmp/results/problems.txt",
-        "/tmp/results/report.txt"}
+        "/tmp/results/report.txt", "/tmp/results/upgrade-step.txt", "/tmp/results/upgrade-pair.txt"}
     container = entry["container"]
     assert container["command"] == ["/bin/bash", "/opt/snow-qa/run.sh"]
     assert {v["name"] for v in container["volumeMounts"]} == {"scripts", "incus-bin", "incus-sock", "incus-pools", "iso-cache", "evidence", "results"}
@@ -2956,7 +3031,8 @@ def test_manual_lane_docs_match_runner_manifest_and_template(qa):
     template = yaml.safe_load(template_path.read_text())
     entry = next(t for t in template["spec"]["templates"] if t["name"] == template["spec"]["entrypoint"])
     assert entry["inputs"]["parameters"] == [
-        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"}]
+        {"name": "manifest-json"}, {"name": "keep-vm-on-failure", "value": "false"},
+        {"name": "upgrade-mode", "value": "manual"}]
     quality = (root / "docs/quality.md").read_text()
     section = (root / "docs/specs/bootc-lifecycle-lane.md").read_text()
     quality_section = quality.split("## Manual Snow bootc lifecycle evidence", 1)[1].split("\n## ", 1)[0]
@@ -2970,14 +3046,17 @@ def test_manual_lane_docs_match_runner_manifest_and_template(qa):
         "timeouts", "iso_boot", "install", "installed_boot", "stage", "reboot"}
     assert '"$MANIFEST_FILE"' in section
     commands = re.findall(r"```bash\n(.*?)\n```", section, flags=re.S)
-    assert len(commands) == 1
+    assert len(commands) == 2
     assert "--from workflowtemplate/" + template["metadata"]["name"] in commands[0]
+    assert "--from workflowtemplate/" + template["metadata"]["name"] in commands[1]
+    assert '--entrypoint proof --name sup-proof-rollback --labels snosi.io/trigger=snow-upgrade-proof' in commands[1]
+    assert '-p "manifest-json=$(<"$MANIFEST_FILE")"' in commands[1]
     assert '-p "manifest-json=$(<"$MANIFEST_FILE")"' in commands[0]
     assert 'exit 1' not in commands[0]
     assert not re.search(r"sha256:[a-f0-9]{64}|:latest|:example|:placeholder", commands[0])
     assert "not scheduled" in section and "not a release gate" in section
     # The first manual main-lane PASS is recorded, and the lane stays advisory.
-    assert "first manual main-lane PASS" in quality_section and "release gate" in quality_section
+    assert "first manual main-lane PASS" in quality_section and "do not gate releases" in quality_section
     assert "first manual main-lane PASS" in section
 
 
@@ -3159,14 +3238,35 @@ def test_runner_failure_never_initializes_vm_and_does_not_expose_inputs(tmp_path
     assert (tmp_path / "results/result-summary.txt").read_text().strip() == expected
 
 
-@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record"])
+UPGRADE_TIMEOUTS = {
+    "upgrade_starting_image_silent": ("installed-n", "", "phase_timeout"),
+    "upgrade_candidate_unknown_console": ("boot-n-plus-1", "New init path stalled at step 17\r\n", "phase_timeout"),
+    "upgrade_rollback_silent": ("boot-n", "", "phase_timeout"),
+    "upgrade_lost_vm": ("boot-n-plus-1", "Cached console output\r\n", "boot_observation_unavailable"),
+    "upgrade_lost_console": ("boot-n-plus-1", "", "phase_timeout"),
+}
+UPGRADE_ACTION_ERRORS = {
+    "upgrade_stage_timeout": ("stage", "updater_timeout"),
+    "upgrade_rollback_timeout": ("rollback", "updater_timeout"),
+    "upgrade_stage_network": ("stage", "updater_network"),
+    "upgrade_rollback_registry": ("rollback", "updater_registry"),
+    "upgrade_unknown_error": ("rollback", "new_guest_check"),
+}
+
+
+@pytest.mark.parametrize("scenario", ["pass", "no_cmdline", "no_transport", "bad_transport", "transport_suffix", "transport_line6", "stage", "stage_keep", "iso_add_partial_keep", "iso_add_partial_detach_failed", "no_reboot", "tag_drift", "evidence_write", "output_write", "stage_teardown", "teardown", "serial_oversize", "serial_unreadable", "blocked_teardown", "phase_missing", "phase_malformed", "guest_error", "guest_error_crlf", "updater_error_crlf", "rollback_error_crlf", "duplicate_error_crlf", "conflicting_error_crlf", "install_missing", "install_failed", "install_firn_v2", "install_firn_hash", "install_fake_code", "install_disk_detect", "install_disk_byid", "install_progress", "install_bad_progress", "install_secret_code", "install_fallback", "install_empty_stream", "install_validate_secret", "install_validate_unknown", "install_validate_unclassified", "install_validate_fake", "cumulative_pass", "cumulative_stale", "cumulative_reset", "cumulative_prefix", "fsverity", "fsverity_known", "fsverity_known_surface", "fsverity_surface_lookalike", "fsverity_known_deb7215", "fsverity_deb7215_lookalike", "fsverity_known_deb733", "fsverity_deb733_lookalike", "fsverity_known_deb734", "fsverity_deb734_lookalike", "fsverity_known_deb735", "fsverity_deb735_lookalike", "fsverity_known_surface734", "fsverity_known_surface7342", "fsverity_surface734_lookalike", "guest_shutdown", "nvram_escape", "console_reset_each_start", "reset_mid_boot", "reset_twice", "reset_then_truncate", "empty_then_reset", "installer_restart", "reset_then_stale", "reset_then_stale_error", "stopped_without_record", "final_read_record", "final_read_error", "final_read_conflict", "final_read_fresh_record", "upgrade_observed", "upgrade_suspended", "upgrade_proof", "upgrade_broken_proof", "upgrade_stopped_then_reports", "upgrade_console_truncated", *UPGRADE_TIMEOUTS, *UPGRADE_ACTION_ERRORS])
 def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario):
+    upgrade = scenario.startswith("upgrade_")
+    entrypoint = "observed" if scenario in ("upgrade_observed", "upgrade_suspended", "upgrade_candidate_unknown_console") else "proof"
+    name = "sup-" + "a" * 32 if entrypoint == "observed" else "sup-proof-rollback"
+    uid = "00000000-1111-2222-3333-444444444444"
     script = source_data()["run.sh"]
     for old, new in (("ROOT=/var/lib/snosi-lab/snow-bootc-evidence", f"ROOT={tmp_path}/evidence"),
                      ("OUT=/tmp/results", f"OUT={tmp_path}/results"),
                      ("/var/lib/snosi-lab/iso/snow-qa-", f"{tmp_path}/snow-qa-"),
                      ("/var/lib/incus/storage-pools", str(tmp_path / "pools")),
-                     ("/opt/snow-qa/qa.py", str(tmp_path / "qa.py"))):
+                     ("/opt/snow-qa/qa.py", str(tmp_path / "qa.py")),
+                     ("/opt/snow-qa/snow-upgrade.py", str(tmp_path / "snow-upgrade.py"))):
         script = script.replace(old, new)
     # Every poll of the offline runner waits 0.01 s, not 5 s: the mock answers
     # by call, not by clock, so a short poll changes no outcome and keeps the
@@ -3179,6 +3279,11 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         script = script.replace('end=$((SECONDS + $2))', 'end=$((SECONDS + 1))')
         assert 'shutdown_end=$((SECONDS + shutdown_budget + 150))' in script
         script = script.replace('shutdown_end=$((SECONDS + shutdown_budget + 150))', 'shutdown_end=$((SECONDS + 1))')
+    if scenario in UPGRADE_TIMEOUTS:
+        # Keep the real await loop, shortening only these mocked boot windows.
+        local = 'end=$((SECONDS + $2)) final=""'
+        assert local in script
+        script = script.replace(local, local + '\n  if [[ "$STEP" == "$BOOT_FAILURE_PHASE" ]]; then end=$((SECONDS + 2)); fi')
     if scenario == "evidence_write":
         script = script.replace('local source="$1" dest="$2"',
                                 'local source="$1" dest="$2"\n  if [[ "$source" == "$WORK/checks.json" ]] && grep -q after-stage "$source"; then return 1; fi')
@@ -3187,6 +3292,34 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         assert old in script
         script = script.replace(old, 'if ! false; then')
     (tmp_path / "run.sh").write_text(script)
+    (tmp_path / "snow-upgrade.py").write_text(textwrap.dedent('''
+        import json, os, sys
+        from pathlib import Path
+        root = Path(os.environ['MOCK_ROOT'])
+        with (root / 'events').open('a') as out: out.write('observer ' + sys.argv[1] + '\\n')
+        if sys.argv[1:] == ['claim', os.environ['WORKFLOW_NAME']]:
+            print(json.dumps({'claim': os.environ['WORKFLOW_UID']}))
+        elif sys.argv[1] == 'manifest' and json.loads(Path(sys.argv[2]).read_text()) == {'claim': os.environ['WORKFLOW_UID']}:
+            print((root / 'observed-manifest').read_text())
+        else:
+            sys.exit(1)
+    '''))
+    if scenario == "upgrade_suspended":
+        # Run the real claim command; only the Kubernetes request is replaced.
+        cron_manifest = SOURCE.parents[2] / "manifests/snow-latest-upgrade.yaml"
+        cron = yaml.safe_load(cron_manifest.read_text())
+        cron["spec"]["suspend"] = True
+        (tmp_path / "cron.json").write_text(json.dumps(cron))
+        observer = source_data()["snow-upgrade.py"]
+        api = textwrap.dedent(f"""\
+            def get(path, method="GET", body=None):
+                assert method == "GET" and body is None
+                assert path == "/apis/argoproj.io/v1alpha1/namespaces/argo/cronworkflows/snow-latest-upgrade"
+                with Path({str(tmp_path / 'events')!r}).open('a') as out:
+                    out.write('read suspend\\n')
+                return 200, json.loads(Path({str(tmp_path / 'cron.json')!r}).read_text())
+            """)
+        (tmp_path / "snow-upgrade.py").write_text(re.sub(r"(?ms)^def get\(.*?(?=^def mutate\()", lambda _: api + "\n\n", observer))
     # Mock orchestration only: synthetic serial/phase output cannot prove a
     # real guest or systemd boot. The unit specifier seam is tested separately.
     (tmp_path / "qa.py").write_text(textwrap.dedent('''
@@ -3197,9 +3330,11 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             with (root / 'events').open('a') as stream: stream.write(line + '\\n')
         if cmd == 'validate':
             m = json.loads(Path(sys.argv[2]).read_text())
-            Path(sys.argv[3]).write_text(json.dumps(m))
+            Path(sys.argv[3]).write_text(json.dumps(m, sort_keys=True, separators=(',', ':')))
             print(hashlib.sha256(Path(sys.argv[3]).read_bytes()).hexdigest())
         elif cmd == 'preflight':
+            mode = os.environ.get('UPGRADE_MODE', 'manual')
+            assert sys.argv[4:] == ([] if mode == 'manual' else [mode])
             log('preflight')
             Path(sys.argv[3]).write_text(json.dumps({'tags': {}, 'firn_sha256': 'f' * 64}))
         elif cmd == 'tag':
@@ -3250,7 +3385,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
                 # lab#174: the kept lines follow the 6 fixed lines, one per line.
                 print('seq=1 device=dm-0 inode=174546 pos=25952256 level=-1')
                 print('seq=2 device=dm-0 inode=174546 pos=4128768 level=-1')
-        elif cmd == 'kmsg-join':
+        elif cmd in ('kmsg-join', 'kmsg-join-upgrade'):
             # lab#177: the serial slice is already written; the join is a no-op here.
             log('kmsg-join ' + Path(sys.argv[2]).name)
             print('serial_record=1 kmsg_record=0')
@@ -3263,6 +3398,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
         import base64, json, os, re, sys
         from pathlib import Path
         root = Path(os.environ['MOCK_ROOT']); args = sys.argv[1:]
+        if args[0] == 'init': (root / 'init-args').write_text(json.dumps(args))
         with (root / 'events').open('a') as out: out.write('incus ' + ' '.join(args[:3] if args[:2] == ['config', 'set'] else args[:4]) + '\\n')
         if args[0] == 'config' and args[1] == 'show' and '--format=json' in args:
             sys.exit(1)  # Incus 7: "unknown flag: --format".
@@ -3302,6 +3438,7 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             if os.environ['SCENARIO'] == 'serial_oversize' and count == 3:
                 sys.stdout.write('X' * 1048577); sys.exit(0)
             if os.environ['SCENARIO'] in ('serial_unreadable', 'blocked_teardown') and count == 3: sys.exit(1)
+            if os.environ['SCENARIO'] == 'upgrade_lost_console' and count == 4: sys.exit(1)
             content = ''
             if count == 1:
                 content = 'SNOW_INSTALL_BEGIN\\n'
@@ -3324,7 +3461,14 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
                 unit = (root / 'unit').read_text()
                 phase = re.search(r'printf %%s ([a-z0-9-]+) > /run/snow-credentials/phase', unit).group(1)
                 nonce = re.search(r'printf %%s ([0-9a-f]{32}) > /run/snow-credentials/nonce', unit).group(1)
-                if os.environ['SCENARIO'] == 'guest_error' and count == 3:
+                scenario = os.environ['SCENARIO']
+                if phase == os.environ.get('BOOT_FAILURE_PHASE'):
+                    content = os.environ['BOOT_FAILURE_CONSOLE']
+                elif phase == os.environ.get('ACTION_FAILURE_PHASE'):
+                    content = 'SNOW_QA_ERR ' + os.environ['ACTION_FAILURE_CODE'] + '\\r\\n'
+                elif scenario == 'upgrade_broken_proof' and phase == 'rollback':
+                    content = 'SNOW_QA_ERR rollback_updater\\n'
+                elif scenario == 'guest_error' and count == 3:
                     content = 'SNOW_QA_ERR bootc_status\\n'
                 elif os.environ['SCENARIO'] in ('guest_error_crlf', 'updater_error_crlf') and count == 3:
                     code = 'updater' if os.environ['SCENARIO'] == 'updater_error_crlf' else 'bootc_status'
@@ -3343,6 +3487,13 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             if os.environ['SCENARIO'] in ('cumulative_reset', 'console_reset_each_start', 'reset_twice', 'reset_then_truncate', 'empty_then_reset') and count >= 2:
                 if os.environ['SCENARIO'] != 'cumulative_reset' or count == 3:
                     previous = b''  # Incus 7: a new console log at each start.
+            if os.environ['SCENARIO'] == 'upgrade_console_truncated' and count == 4:
+                previous = b'X' * 1048577 + b'\\n'
+            if os.environ['SCENARIO'] == 'upgrade_stopped_then_reports' and count == 4:
+                reads = int((root / 'reads').read_text()) + 1 if (root / 'reads').exists() else 1
+                (root / 'reads').write_text(str(reads))
+                if reads < 3:
+                    sys.stdout.buffer.write(previous); sys.exit(0)
             if os.environ['SCENARIO'] == 'installer_restart' and count == 1:
                 # The ISO boot restarts QEMU early (firmware reset): the log starts over.
                 reads = int((root / 'reads').read_text()) + 1 if (root / 'reads').exists() else 1
@@ -3399,12 +3550,15 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
             # The guest powers itself off only after the host verified its record
             # (count 2 is installed-n, the first phase); a stuck guest stays RUNNING.
             count = int((root / 'count').read_text())
+            if os.environ['SCENARIO'] == 'upgrade_lost_vm' and count == 4: sys.exit(1)
             verified = sum(1 for e in (root / 'events').read_text().splitlines() if e.startswith('phase '))
             stuck = os.environ['SCENARIO'] == 'guest_shutdown' and count == 3
             running = stuck or (count >= 2 and verified < count - 1)
             if os.environ['SCENARIO'] in ('stopped_without_record', 'final_read_record', 'final_read_error',
                                           'final_read_conflict', 'final_read_fresh_record') and count == 3:
                 running = False   # powered off before the host captured anything
+            if os.environ['SCENARIO'] == 'upgrade_stopped_then_reports' and count == 4:
+                running = False
             print('Name: ' + args[1]); print('Status: ' + ('RUNNING' if running else 'STOPPED'))
         elif args[0] == 'delete' and os.environ['SCENARIO'] in ('stage_teardown', 'teardown', 'blocked_teardown'):
             sys.exit(1)
@@ -3437,14 +3591,64 @@ def test_runner_five_boots_and_post_init_failures_are_offline(tmp_path, scenario
     env = {**os.environ, 'PATH': str(tools) + ':' + os.environ['PATH'],
            'MOCK_ROOT': str(tmp_path), 'SCENARIO': scenario,
            'WORKFLOW_NAME': 'mock-run', 'MANIFEST_JSON': json.dumps(m)}
+    if upgrade:
+        template = yaml.safe_load(SOURCE.with_name("run-snow-bootc-lifecycle.yaml").read_text())
+        templates = {t["name"]: t for t in template["spec"]["templates"]}
+        step = templates[entrypoint]["steps"][0][0]
+        assert step["template"] == "run"
+        assert templates["run"]["synchronization"]["semaphores"][0]["configMapKeyRef"]["key"] == "snosi-vm-qa"
+        parameters = {p["name"]: p["value"] for p in step["arguments"]["parameters"]}
+        mode_env = next(e["value"] for e in templates["run"]["container"]["env"] if e["name"] == "UPGRADE_MODE")
+        assert mode_env == "{{inputs.parameters.upgrade-mode}}"
+        m.update(rollback_hold=True, target_ref=m["version_tag_n_plus_1"])
+        (tmp_path / "observed-manifest").write_text(json.dumps(m))
+        if entrypoint == "proof":
+            assert parameters["manifest-json"] == "{{workflow.parameters.manifest-json}}"
+            assert step["hooks"]["exit"]["template"] == "cleanup-upgrade"
+        env.update(UPGRADE_MODE=parameters["upgrade-mode"], WORKFLOW_UID=uid, WORKFLOW_NAME=name,
+                   MANIFEST_JSON="" if entrypoint == "observed" else json.dumps(m))
+    if scenario in UPGRADE_TIMEOUTS:
+        failed_phase, console, _ = UPGRADE_TIMEOUTS[scenario]
+        env.update(BOOT_FAILURE_PHASE=failed_phase, BOOT_FAILURE_CONSOLE=console)
+    if scenario in UPGRADE_ACTION_ERRORS:
+        failed_phase, code = UPGRADE_ACTION_ERRORS[scenario]
+        env.update(ACTION_FAILURE_PHASE=failed_phase, ACTION_FAILURE_CODE=code)
     if scenario in ('stage_keep', 'iso_add_partial_keep', 'iso_add_partial_detach_failed'):
         env['KEEP_VM_ON_FAILURE'] = 'true'
     result = subprocess.run(['bash', str(tmp_path / 'run.sh')], env=env, capture_output=True, timeout=40)
     events = (tmp_path / 'events').read_text().splitlines()
+    if scenario == "upgrade_suspended":
+        assert events == ["apt update", "apt install", "read suspend"]
+        assert result.returncode == 1
+        out = tmp_path / "results"
+        assert (out / "result-summary.txt").read_text().strip() == "BLOCKED: upgrade_suspended"
+        assert not (out / "upgrade-pair.txt").exists()
+        return
     assert events.index('apt update') < events.index('apt install') < events.index('preflight')
     assert events.index('preflight') < next(i for i, e in enumerate(events) if e.startswith('incus init'))
     assert any(e.startswith('incus delete --force') for e in events) is not (
         scenario in ('stage_keep', 'iso_add_partial_keep'))
+    if upgrade:
+        results = tmp_path / 'results'
+        if entrypoint == "observed":
+            assert events.index('apt install') < events.index('observer claim') < events.index('observer manifest') < events.index('preflight')
+        else:
+            assert not any(e.startswith('observer ') for e in events)
+        assert f'user.snow-upgrade={uid}' in json.loads((tmp_path / 'init-args').read_text())
+        assert (results / 'upgrade-pair.txt').read_text().strip() == f'sha256:{N} sha256:{NEXT}'
+        summary = (results / 'result-summary.txt').read_text().strip()
+        expected = {key: (f"FAILED: {code}", phase, PHASES.index(phase))
+                    for key, (phase, _, code) in UPGRADE_TIMEOUTS.items()}
+        expected.update({key: (f"FAILED: {code}", phase, PHASES.index(phase))
+                         for key, (phase, code) in UPGRADE_ACTION_ERRORS.items()})
+        expected["upgrade_broken_proof"] = ("FAILED: rollback_updater", "rollback", 3)
+        outcome, step_name, count = expected.get(scenario, ("PASS: verified_rollback_hold", "boot-n", 5))
+        assert summary == outcome
+        assert (results / 'upgrade-step.txt').read_text().strip() == step_name
+        checks = (results / 'checks.txt').read_text()
+        assert tuple(re.findall(r"(?m)^phase=([a-z0-9+-]+) boot_id=", checks)) == PHASES[:count]
+        assert (result.returncode == 0) == outcome.startswith('PASS')
+        return
     summary_path = tmp_path / 'results/result-summary.txt'
     summary = summary_path.read_text() if summary_path.exists() else (tmp_path / 'evidence/mock-run/result-summary.txt').read_text()
     assert not any('console' in p.name or p.name == 'serial-full'
@@ -5213,11 +5417,51 @@ def test_kmsg_join_keeps_the_sysext_record_a_long_boot_carries(qa, tmp_path, cap
     capsys.readouterr()
 
 
+@pytest.mark.parametrize("channel", ["serial", "kmsg"])
+def test_large_upgrade_console_still_attests_with_real_probe(qa, tmp_path, channel):
+    normalized, checks = phase_files(tmp_path, qa)
+    phase = "boot-n-plus-1"
+    line = serial_record(phase_record(phase)).split("\n")[1]
+    report = line.encode() + b"\n" if channel == "serial" else kmsg_copy(qa, line)
+    console = tmp_path / "console"
+    chatter = b"a long uninteresting boot message\n" * 40000
+    # The report must survive even when the evidence tail no longer has it.
+    console.write_bytes(chatter + report + chatter)
+    script = run_script()
+    functions = "\n".join(re.search(rf"(?ms)^{name}\(\) \{{\n.*?^\}}$", script).group()
+                          for name in ("capture_serial", "serial_error", "serial", "await"))
+    functions = functions.replace("/opt/snow-qa/qa.py", str(tmp_path / "qa.py"))
+    incus = tmp_path / "incus"
+    incus.write_text('#!/bin/sh\ncat "$WORK/console"\n')
+    incus.chmod(0o755)
+    for name in ("serial-anchor", "serial-baseline", "serial-last"):
+        (tmp_path / name).touch()
+    commands = ("set -Eeuo pipefail\n" + functions + '\nVM=test\nUPGRADE_MODE=observed\n'
+                'fail() { echo "$1"; exit 1; }\nawait SNOW_QA_V1 2\n')
+    result = subprocess.run(["bash", "-c", commands], env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}",
+                            "WORK": str(tmp_path)}, capture_output=True, text=True, timeout=15)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (tmp_path / "serial-diagnostic").stat().st_size <= qa.SERIAL_MAX
+    assert qa.main(["phase", str(normalized), phase, NONCE, "none", str(tmp_path / "serial"), str(checks)]) == 0
+
+
+def test_upgrade_kmsg_join_makes_room_without_dropping_direct_or_joined_records(qa, tmp_path):
+    joined = serial_record(phase_record("stage")).split("\n")[1]
+    direct = serial_record(phase_record("installed-n")).split("\n")[1]
+    records = direct.encode() + b"\n" + kmsg_copy(qa, joined)
+    serial = tmp_path / "serial"
+    serial.write_bytes(b"x" * (qa.SERIAL_MAX - 1 - len(records)) + b"\n" + records)
+    assert qa.main(["kmsg-join-upgrade", str(serial)]) == 0
+    assert serial.stat().st_size <= qa.SERIAL_MAX
+    assert direct.encode() in serial.read_bytes().splitlines()
+    assert joined.encode() in serial.read_bytes().splitlines()
+
+
 def test_run_serial_joins_the_kernel_chunks_before_any_parser():
     script = run_script()
     body = re.search(r"(?ms)^serial\(\) \{\n.*?^\}\n", script).group()
-    join = ('python3 /opt/snow-qa/qa.py kmsg-join "$WORK/serial" > "$WORK/serial-channel"'
-            ' 2>/dev/null || blocked channel_lineage')
+    join = ('python3 /opt/snow-qa/qa.py "$join" "$WORK/serial" > "$WORK/serial-channel"'
+            ' 2>/dev/null || serial_error channel_lineage')
     assert join in body
     # After the slice is written, and before the phase parsers read it.
     assert body.index('Path(sys.argv[5]).write_bytes(new)') < body.index(join)

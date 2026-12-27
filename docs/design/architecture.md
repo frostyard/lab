@@ -144,6 +144,13 @@ Enable or disable a lane by setting `spec.suspend` in its CronWorkflow and
 pushing. Doing it through git keeps the set of active lanes reviewable in
 history, and `selfHeal` would revert a `kubectl patch` anyway.
 
+The Snow `latest` observation also feeds a separate, advisory
+[upgrade and rollback VM run](../specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves).
+[ADR-0024](../adr/0024-check-snow-upgrades-after-observing-latest.md) describes
+why it uses observations rather than the smoke checkpoint. It can miss
+publications between polls. Neither it nor its notification affects
+container smoke or image promotion.
+
 ## Suites
 
 Defined in [`frostyard/testsuite`](https://github.com/frostyard/testsuite).

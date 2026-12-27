@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "Publish a runner’s bounded failure code even when it is not an allowlisted image failure. Keep the NO ANSWER verdict and omit diagnostic text and cleanup details.",
+  "evidence": "Blocking review of dfd64bf0",
+  "promoted_to": ""
+}

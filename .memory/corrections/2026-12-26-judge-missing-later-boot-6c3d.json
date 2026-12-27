@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-26",
+  "scope": "snow-upgrade-lane",
+  "correction": "After N attests in the same VM, judge a later missing boot by its deadline and external observability, not a list of known console strings. Console patterns can only add a diagnosis.",
+  "evidence": "Blocking review of dfd64bf0",
+  "promoted_to": ""
+}

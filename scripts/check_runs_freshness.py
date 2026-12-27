@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -80,11 +81,43 @@ def check(path: Path, max_age: timedelta, now: datetime) -> tuple[bool, str]:
     )
 
 
+def alert_upgrades(path: Path) -> int:
+    """Report the newest conclusive lifecycle verdict, independent of schedule gaps."""
+    data = json.loads(path.read_text(encoding="utf-8"))
+    verdicts = []
+    for row in data.get("snowUpgrades", []):
+        if not isinstance(row, dict) or row.get("answer") not in ("PASS", "FAIL"):
+            continue
+        finished = parse_time(row.get("finished"))
+        old, new, step, reason = (row.get(field) for field in ("fromDigest", "toDigest", "step", "reason"))
+        if (finished is None or old == new
+                or not all(isinstance(i, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in (old, new))):
+            continue
+        failed = row["answer"] == "FAIL"
+        if failed:
+            if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", step):
+                continue
+            if reason != "the update did not finish" and (
+                not isinstance(reason, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", reason)
+            ):
+                continue
+        verdicts.append((finished, failed, old, new, step, reason))
+    if verdicts:
+        _, failed, old, new, step, reason = max(verdicts, key=lambda verdict: verdict[:2])
+        if failed:
+            print(f"Snow upgrade FAIL at {step}: {reason} ({old} → {new})", file=sys.stderr)
+            return 1
+    return 0
+
+
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("runs_json", type=Path)
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
+    parser.add_argument("--snow-upgrade-alerts", action="store_true")
     args = parser.parse_args(argv)
+    if args.snow_upgrade_alerts:
+        return alert_upgrades(args.runs_json)
     if args.max_age_hours <= 0:
         parser.error("--max-age-hours must be greater than 0")
     ok, message = check(
