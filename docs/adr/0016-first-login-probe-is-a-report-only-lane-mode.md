@@ -3,6 +3,10 @@
 - **Status:** Accepted
 - **Date:** 2026-11-04
 
+The original design below covered both First Setup and ChairLift. The
+[current probe](../quality.md#manual-snow-bootc-lifecycle-evidence) recognizes
+only ChairLift; the two-boot desktop plan and the report-only verdict are unchanged.
+
 ## Context
 
 Snow, Snowfield and Sundog ship a first-run application: `first-setup` (an

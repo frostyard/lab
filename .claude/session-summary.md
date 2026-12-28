@@ -27,5 +27,3 @@ durable corrections belong in `.memory/`.
 - **Decisions:** `docs/plans/` holds open work only; tests read frozen run
   records in `tests/fixtures/run-records/`.
 - **Validation:** `make ci BASE=origin/main`.
-- **Next step:** B5 follow-up: move the write permissions of `pages.yml` and
-  `labeler.yml` from the top level to the jobs.

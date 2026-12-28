@@ -6,7 +6,7 @@ description: Wire a new QA lane end to end, from suite to reporting site.
 # Add a QA lane
 
 A "lane" is one suite run against one image in one execution environment
-(nested container, Incus VM, disk artifact, ISO under Secure Boot). Adding one
+(nested container, Incus VM, ISO under Secure Boot). Adding one
 touches several layers — do them in this order and stop at the first that
 fails.
 

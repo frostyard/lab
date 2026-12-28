@@ -64,10 +64,12 @@ Two freshness checks apply:
   the lab or the publisher stopped. The check runs in a small client script, so
   the page still renders with JavaScript off and the banner stays hidden.
 
-Older snapshots without `laneKey` or `qaOutcome` may be separated by workflow
-name, but their QA remains unknown rather than being inferred from phase or
-result text. Manual VM/installer workflow results are separate evidence, **not
-continuous product QA**.
+The original dashboard could separate older snapshots by workflow name without
+inferring QA from phase or result text. The current dashboard no longer does
+that: records without a recognized product `laneKey` display as
+`not product QA`. Product records without `qaOutcome` still show unknown QA.
+Manual VM/installer workflow results are separate evidence, **not continuous
+product QA**.
 
 ## Consequences
 

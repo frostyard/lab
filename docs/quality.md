@@ -34,10 +34,11 @@ and installer workflows provide separate, non-continuous evidence.
    `image-poll-{snow,floe,snowfield,sundog}-{latest,forky}-*` or a manual VM run.
    Per-product `laneKey` and `qaOutcome` (`passed`, `failed`, `carried`,
    `not-run`, `unknown`) separate products and distinguish QA from poll
-   execution. The current roster is every product stream snosi publishes: snow, floe,
-   snowfield, sundog, each as `latest` and `forky` (8 lanes). Older entries may instead share one `image-poller` lane;
-   identify their product by workflow name, never by the mixed lane's latest
-   run. A record without `qaOutcome` remains legacy unknown despite suggestive
+   execution. The current roster is every product stream snosi publishes: snow,
+   floe, snowfield, and sundog, each as `latest` and `forky` (8 lanes). Use
+   `laneKey` to identify the product stream; the dashboard does not infer a
+   product lane from the workflow name or from a legacy mixed `image-poller`
+   lane. A record without `qaOutcome` remains unknown despite suggestive
    `result` text. A `Failed` poll with no passed or failed scenario has
    `qaOutcome: unknown` ([ADR-0023](adr/0023-require-scenario-evidence-for-container-qa.md)). For
    example, the container runner fails a suite with only skips. This blocks
@@ -489,17 +490,23 @@ full Firn installed compatibility. Before install, real-recipe validation report
 an allowlisted Firn issue code or `unclassified`, never its diagnostic text. The ISO `SHA256SUMS.gpg`
 authenticates the ISO index only, not an A/B update index. Registry tag
 resolution is read-only (`skopeo inspect`), not a signature check: cosign
-verification and the guest policy check (the shipped snosi policy: reject by
-default, every registry repository sigstore-signed with the pinned key, only
-local transports open) plus signed pull checks are separate. Since snosi
-ADR-0025 the strict policy ships at
-`/usr/lib/snosi/containers/bootc-policy.json` and `/etc/containers/policy.json`
-accepts workload images by default: the guest reads both, requires that strict
-policy there, requires the system transports to equal its transports, and pulls
-with `--signature-policy` on that file. An image before ADR-0025 keeps the
-strict policy at `/etc/containers/policy.json` and the guest pulls with no
-policy flag. On a composefs
-boot `/` is an overlay, so the btrfs root check reads `/sysroot`.
+verification, the guest policy check and the signed pull are separate. The
+strict policy rejects by default and must have exactly four registry scopes:
+`ghcr.io/frostyard/floe`, `ghcr.io/frostyard/snow`, `ghcr.io/frostyard/snowfield`
+and `ghcr.io/frostyard/sundog`, each requiring a sigstore signature with the
+pinned key and matching repository identity. A missing or extra scope (such
+as `ghcr.io/frostyard/cayo`) triggers the guest error `policy`. Only local
+transports can be open. Since snosi ADR-0025 the strict policy ships at
+`/usr/lib/snosi/containers/bootc-policy.json`; `/etc/containers/policy.json`
+accepts workload images by default but must have identical transport rules.
+The guest checks both files and pulls with `--signature-policy` pointing to
+the strict file. If an image predates ADR-0025 and lacks that file, the guest
+emits `policy` before the signed pull. Only scheduled upgrade mode (including
+proof runs) records that as the failure reason; a manual run that hits the
+gate ends `BLOCKED: guest_probe_error_observed`. The `first_login_probe`,
+`report_probe` and `problems_probe` with `path: fresh` have no `installed-n`
+boot, so the gate does not run in those modes. On a composefs boot `/` is an
+overlay, so the btrfs root check reads `/sysroot`.
 `checks.json` records the preflight checks of both immutable version tags and
 controlled target-tag rechecks before install and each phase and after stage,
 N+1 boot and rollback; `checks.txt` records manifest hash, target-tag check
@@ -610,13 +617,16 @@ The optional `first_login_probe` mode is report-only evidence about a desktop
 login: the installed `/etc` of the QA VM gets a test-only autologin
 configuration in `login-1`, and each login boot keeps its `SNOW_LOGIN_V1`
 record as `login-N.json` plus one `first-login.txt` summary
-(`headless-*`, `unproven-*`, `<app>-once`, `both-once`, `repeated-*`, `late-*`
+(`headless-*`, `unproven-*`, `chairlift-once*`, `repeated-chairlift`, `late-chairlift`
 or `none`) in the results and in the private evidence directory. A summary that
 starts with `unproven-` ends `BLOCKED`, never `FAILED`, and every other one ends
 `PASS`, so a first-run app that does not start is recorded and not judged: the
 report proves which app ran in that VM, not the product's UX, and no
 update, rollback, secure-boot or fs-verity check runs in this mode
 ([ADR-0016](adr/0016-first-login-probe-is-a-report-only-lane-mode.md)).
+The probe now recognizes only ChairLift, so it cannot report
+`first-setup-once`: a proven desktop login that runs only First Setup reports
+`first_login=none` and ends `PASS`.
 Its first dev runs (2026-11-04, the `latest` images of that day) showed the
 expected result on all 4 products: `first_login=first-setup-once` on Snow
 (`dev-snow-bootc-lifecycle-n7f7s`) and Snowfield (`72cjn`), `none` on Sundog

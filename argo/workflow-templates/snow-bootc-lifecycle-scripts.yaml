@@ -1832,17 +1832,12 @@ data:
     LOGIN_PHASES = ("login-1", "login-2")
     LOGIN_RECORD_FIELDS = set("phase nonce boot_id booted_digest display_manager autologin session entries apps started mark_done markers waited".split())
     LOGIN_FIELDS = FIELDS | {"first_login_probe"}
-    # The known first-login apps, their autostart entry, their binary, the done
-    # marker each one writes and the command that marks it done as the QA user.
-    LOGIN_APPS = ("first-setup", "chairlift")
-    LOGIN_ENTRIES = {"first-setup": "etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop",
-                     "chairlift": "etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop"}
-    LOGIN_BINARIES = {"first-setup": "usr/bin/snow-first-setup",
-                      "chairlift": "usr/bin/chairlift-first-run"}
-    LOGIN_MARKERS = {"first-setup": "/.config/snow-first-setup.done",
-                     "chairlift": "/.config/chairlift/first-run.done"}
-    LOGIN_MARK_DONE = {"first-setup": ["/bin/bash", "/usr/share/org.frostyard.FirstSetup/snow_first_setup/scripts/complete-setup"],
-                       "chairlift": ["/usr/bin/chairlift-first-run", "--mark-done"]}
+    # ChairLift replaced SNOW First Setup (snosi ADR-0031).
+    LOGIN_APPS = ("chairlift",)
+    LOGIN_ENTRIES = {"chairlift": "etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop"}
+    LOGIN_BINARIES = {"chairlift": "usr/bin/chairlift-first-run"}
+    LOGIN_MARKERS = {"chairlift": "/.config/chairlift/first-run.done"}
+    LOGIN_MARK_DONE = {"chairlift": ["/usr/bin/chairlift-first-run", "--mark-done"]}
     LOGIN_AUTOSTART_DIRS = ("etc/xdg/autostart", "usr/etc/xdg/autostart", "usr/share/gnome/autostart")
     # An active key of this set in /etc/sddm.conf [Autologin] wins over the drop-in.
     LOGIN_SDDM_AUTOLOGIN_KEYS = ("User", "Session", "Relogin")
@@ -2881,8 +2876,6 @@ data:
                 sorted(set(once["started"]) | set(second["started"])))
         if not once["started"]:
             return "none"
-        if len(once["started"]) > 1:
-            return "both-once"
         app = once["started"][0]
         done = [item for item in once["mark_done"] if item["app"] == app]
         if not done or done[0]["rc"] != 0 or once["markers"][app] is not True:
@@ -3185,39 +3178,28 @@ data:
                     "signedIdentity": {"type": "matchRepository"}}]
     LOCAL_TRANSPORTS = ("containers-storage", "tarball", "docker-archive", "oci-archive", "dir", "oci")
     # The strict update policy names these four repositories and no other: an
-    # omitted one would pull unsigned under the permissive system default. Cayo
-    # is now Floe (core ADR-0046); allow its scope while a tested image has it.
+    # omitted one would pull unsigned under the permissive system default.
     FROSTYARD_SCOPES = ("ghcr.io/frostyard/floe", "ghcr.io/frostyard/snow",
                         "ghcr.io/frostyard/snowfield", "ghcr.io/frostyard/sundog")
-    RETIRED_SCOPE = "ghcr.io/frostyard/cayo"
 
 
-    def policy_ok(policy, repo=REPO):
-        # The shipped snosi strict container policy
-        # (shared/bootc-secure/tree/usr/lib/snosi/containers/bootc-policy.json since
-        # snosi ADR-0025, shared/bootc-secure/tree/etc/containers/policy.json before
-        # it): reject by default; every registry repository it names is
-        # sigstore-signed with the pinned key, the product's repository (Snow,
-        # Floe, Snowfield or Sundog) exactly so; only local transports accept anything
-        # (run-snow-bootc-lifecycle-2tnjh audit, Snow 20261026105903).
+    def policy_ok(policy):
+        # The strict update policy (snosi ADR-0025) rejects by default, signs
+        # exactly the four product repositories, and trusts only local transports.
         if type(policy) is not dict or set(policy) != {"default", "transports"}:
             return False
         transports = policy["transports"]
         if policy["default"] != [{"type": "reject"}] or type(transports) is not dict:
             return False
         docker = transports.get("docker")
-        if type(docker) is not dict or docker.get(repo) != SNOW_POLICY or "" in docker:
-            return False
-        if not all(type(name) is str and name.startswith("ghcr.io/frostyard/") and rules == SNOW_POLICY
-                   for name, rules in docker.items()):
+        if docker != {repo: SNOW_POLICY for repo in FROSTYARD_SCOPES}:
             return False
         return all(name == "docker" or (name in LOCAL_TRANSPORTS and rules == {"": [{"type": "insecureAcceptAnything"}]})
                    for name, rules in transports.items())
 
 
     def system_policy_ok(system, strict):
-        # snosi ADR-0025: on an image that ships the strict update policy, the
-        # system policy at /etc/containers/policy.json accepts workload images by
+        # snosi ADR-0025: /etc/containers/policy.json accepts workload images by
         # default. Its transports must equal the strict policy's transports, so a
         # Frostyard repository pulled by name still verifies its signature.
         return (type(system) is dict and set(system) == {"default", "transports"} and
@@ -3271,28 +3253,14 @@ data:
                 return json.loads(raw, object_pairs_hook=pairs)
             except (ValueError, UnicodeError) as exc:
                 raise GateError("policy") from exc
-        # Presence decides the layout, not the parsed value: a present file with a
-        # literal null must fail, never fall back to the old layout.
-        has_update = GUEST_PATHS["update_policy"].exists()
-        parsed = read_policy("policy")
-        update = read_policy("update_policy") if has_update else None
-        if not has_update:
-            # An image before snosi ADR-0025 keeps the strict policy at /etc.
-            require(policy_ok(parsed, product_repo(m)), "policy")
-        else:
-            # A newer image keeps the strict policy in /usr and lets /etc accept
-            # workload images by default, so that policy must name every scope.
-            require(policy_ok(update, product_repo(m)), "policy")
-            require(set(update["transports"]["docker"]) - {RETIRED_SCOPE} == set(FROSTYARD_SCOPES), "policy")
-            require(system_policy_ok(parsed, update), "policy")
+        require(GUEST_PATHS["update_policy"].is_file(), "policy")
+        update = read_policy("update_policy")
+        require(policy_ok(update), "policy")
+        require(system_policy_ok(read_policy("policy"), update), "policy")
         key = GUEST_PATHS["key"].read_bytes()
         require(0 < len(key) <= 16384 and sha(key) == m["cosign_key_sha256"], "policy_key")
-        # When the image ships the strict update policy in /usr, the pull passes it
-        # with --signature-policy; otherwise it relies on the installed root policy.
-        # The probe never passes --tls-verify=false or a permissive policy.
-        pull = ["podman", "pull", m["target_ref"]]
-        if has_update:
-            pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
+        # Never rely on the permissive workload policy for this pull.
+        pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
         guest_command(pull, "policy_pull", timeout=action_timeout("policy_pull"))
         pulled = guest_command(["podman", "image", "inspect", "--format", "{{.Digest}}", m["target_ref"]], "pull_digest").decode().strip()
         # Podman may report a platform-child digest while skopeo resolved an
@@ -3994,52 +3962,6 @@ data:
             time.sleep(LOGIN_POLL)
 
 
-    def login_processes(uid):
-        """Every running process of one real uid: pid -> argument parts."""
-        found = {}
-        entries = []
-        try:
-            for entry in (LOGIN_ROOT / "proc").iterdir():
-                # Bounded: a process table larger than this is not read at all.
-                require(len(entries) < 65536, "login_processes")
-                entries.append(entry)
-        except OSError:
-            return found
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            status = login_read(entry / "status")
-            if status is None:
-                continue
-            real = None
-            for line in status.splitlines():
-                if line.startswith(b"Uid:"):
-                    fields = line.split()
-                    if len(fields) > 1 and fields[1].isdigit():
-                        real = int(fields[1])
-                    break
-            if real != uid:
-                continue
-            raw = login_read(entry / "cmdline")
-            if raw is None:
-                continue
-            found[entry.name] = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
-        return found
-
-
-    def login_app_names(argv):
-        """The first-setup process evidence one argument list carries.
-
-        chairlift is never counted from a process: only its own journal line is
-        evidence that it presented a window (see login_observe).
-        """
-        names = set()
-        base = [os.path.basename(part) for part in argv]
-        if "snow-first-setup" in base:
-            names.add("first-setup")
-        return names
-
-
     def login_presented(uid):
         """True when this boot's user journal shows a chairlift first-run window."""
         rc, out = login_run(["journalctl", "-b", "-q", "--no-pager", "-o", "cat",
@@ -4048,25 +3970,11 @@ data:
 
 
     def login_observe(uid, app_wait):
-        """Which known apps ran during the full window, and how long it watched."""
+        """Wait the full window, then read the QA user's journal once."""
         start = time.monotonic()
-        end = start + app_wait
-        started, previous = set(), set()
-        while True:
-            current = {(pid, app) for pid, argv in login_processes(uid).items()
-                       for app in login_app_names(argv)}
-            # A first-run gate that starts and exits at once must not count as a
-            # started app: the same pid has to show it in two consecutive polls.
-            started.update({app for _, app in current & previous})
-            previous = current
-            # Both login boots watch the whole window: a second app can start
-            # long after the first, and mark-done runs only after the window.
-            if time.monotonic() >= end:
-                break
-            time.sleep(LOGIN_POLL)
-        if login_presented(uid):
-            started.add("chairlift")
-        return sorted(started), int(time.monotonic() - start)
+        time.sleep(app_wait)
+        started = ["chairlift"] if login_presented(uid) else []
+        return started, int(time.monotonic() - start)
 
 
     def login_mark_done(app, uid, home):
@@ -4102,7 +4010,7 @@ data:
         display_manager = login_display_manager()
         account = login_account()
         # The account's own home: an unusable one is no account home, and then no
-        # user folder is scanned and both markers are false.
+        # user folder is scanned and the done marker is false.
         home = login_home(account)
         session, started, waited, mark_done = None, [], 0, []
         if display_manager is not None and account is not None:

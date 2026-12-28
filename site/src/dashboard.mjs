@@ -13,13 +13,9 @@ const laneKeyOf = (product, stream = 'latest') => `image-poll-${product}-${strea
 // Every product poll lane: all -latest first, then all -forky (ADR-0022).
 export const PRODUCT_LANE_KEYS = STREAMS.flatMap((stream) =>
   PRODUCTS.map((product) => laneKeyOf(product, stream)));
-// Names come from collected JSON: anything but a string matches no product.
-const productKey = (name) => (typeof name === 'string'
-  ? PRODUCT_LANE_KEYS.find((key) => name === key || name.startsWith(`${key}-`))
-  : undefined);
-
-export function productOf(run) {
-  return productKey(run?.laneKey) || productKey(run?.name);
+// The collector assigns the canonical lane key to both lanes and runs.
+export function productOf(record) {
+  return PRODUCT_LANE_KEYS.includes(record?.laneKey) ? record.laneKey : undefined;
 }
 
 // `snow` for the -latest lane, `snow:forky` for the other streams.
@@ -29,7 +25,7 @@ export function productDisplayName(laneKey) {
   return stream && stream !== 'latest' ? `${product}:${stream}` : product;
 }
 
-const isProductLane = (lane) => Boolean(productKey(lane.laneKey) || productOf(lane.latest));
+const isProductLane = (lane) => Boolean(productOf(lane));
 
 // QA evidence that counts as a pass, including an unchanged-digest carry-over.
 const qaPassed = (outcome) => outcome === 'passed' || outcome === 'carried';
@@ -41,46 +37,11 @@ function pollLane(laneKey, latest, runs) {
   };
 }
 
-export function legacyProductLanes(runs) {
-  const byProduct = new Map();
-  for (const run of runs) {
-    const key = productOf(run);
-    if (!key) continue;
-    if (byProduct.has(key)) {
-      byProduct.get(key).runs++;
-    } else {
-      byProduct.set(key, pollLane(key, run, 1));
-    }
-  }
-  return [...byProduct.values()];
-}
-
-// One pass over the retained lanes indexes the first lane that answers for each
-// roster key: a lane's own key and the product key of its latest run both count,
-// so one lane can hold two slots and the earliest lane wins either way.
-function firstMatchIndex(lanes) {
-  const index = new Map();
-  for (const lane of lanes) {
-    for (const key of [lane.laneKey, productOf(lane.latest)]) {
-      if (PRODUCT_LANE_KEYS.includes(key) && !index.has(key)) index.set(key, lane);
-    }
-  }
-  return index;
-}
-
-// Supply roster entries even when no workflow has been retained. Old JSON may
-// have a single image-poller lane: do not reuse its mixed-product latest run.
-export function productLanes(lanes) {
-  const existing = lanes.filter((lane) => lane.template !== 'image-poller' || productKey(lane.laneKey));
-  const byKey = firstMatchIndex(existing);
-  return [...existing.filter((lane) => !isProductLane(lane)),
+// Supply empty roster entries for products with no retained workflow.
+export function productLanes(lanes = []) {
+  const byKey = new Map(lanes.map((lane) => [lane.laneKey, lane]));
+  return [...lanes.filter((lane) => !isProductLane(lane)),
     ...PRODUCT_LANE_KEYS.map((key) => byKey.get(key) || pollLane(key, null, 0))];
-}
-
-// Use the same snapshot composition for the page and the legacy contract test.
-export function displayLanes({ lanes = [], runs = [] }) {
-  return productLanes([...lanes, ...legacyProductLanes(runs).filter((legacy) =>
-    !lanes.some((lane) => lane.laneKey === legacy.laneKey))]);
 }
 
 const EVIDENCE_STALE_MS = 6 * 60 * 60 * 1000;
@@ -170,10 +131,8 @@ export function laneLabel(lane, generated) {
     // The stale state keeps old passes from looking green, but age must not
     // erase whether this poll ever provided verifiable QA evidence.
     if (status === 'stale' && qaPassed(lane.latest.qaOutcome)) return 'stale';
-    const qa = !lane.latest.qaOutcome ? 'QA unknown (legacy)'
-      : lane.latest.qaOutcome === 'not-run' ? 'QA not run' : 'QA unknown';
-    if (status !== 'stale') return qa;
-    return qa.endsWith(')') ? `${qa.slice(0, -1)}; stale evidence)` : `${qa} (stale evidence)`;
+    const qa = lane.latest.qaOutcome === 'not-run' ? 'QA not run' : 'QA unknown';
+    return status === 'stale' ? `${qa} (stale evidence)` : qa;
   }
   return status === 'unproven' ? 'unproven' : lane.latest.phase;
 }

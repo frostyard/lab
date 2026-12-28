@@ -28,7 +28,8 @@ test('summarises the lanes from runs.json', async ({ page }) => {
     await expect(page.locator('.table-card')).toHaveCount(0);
   }
 
-  const expectedLanes = lanes.filter((lane) => lane.template !== 'image-poller').length + 8;
+  const expectedLanes = lanes.filter((lane) =>
+    !/^image-poll-(snow|floe|snowfield|sundog)-(latest|forky)$/.test(lane.laneKey)).length + 8;
   await expect(page.locator('.stat').filter({ hasText: 'Lanes' }).locator('strong')).toHaveText(
     String(expectedLanes),
   );
@@ -53,7 +54,7 @@ test('summarises the lanes from runs.json', async ({ page }) => {
 test('rendered product runs distinguish workflow phase from verified QA', async ({ page }) => {
   const productRows = (data.runs ?? []).slice(0, 40)
     .map((run, index) => ({ run, index }))
-    .filter(({ run }) => /^image-poll-(snow|floe|snowfield|sundog)-(latest|forky)-/.test(run.name));
+    .filter(({ run }) => /^image-poll-(snow|floe|snowfield|sundog)-(latest|forky)$/.test(run.laneKey));
   test.skip(productRows.length === 0, 'no product runs among the 40 rendered rows; roster checked separately');
   await page.goto('/lab/');
   const rows = page.locator('.table-card tbody tr');
@@ -61,12 +62,7 @@ test('rendered product runs distinguish workflow phase from verified QA', async 
     const cells = rows.nth(index).locator('td');
     await expect(cells.first()).toHaveText(run.name);
     await expect(cells.nth(2).locator('.badge')).toHaveText(run.phase);
-    // A Succeeded poll with a legacy summary is not a verified QA pass.
-    const expectedQA = run.qaOutcome ?? 'legacy unknown';
-    await expect(cells.nth(3).locator('.badge')).toHaveText(expectedQA);
-    if (!run.qaOutcome) {
-      await expect(cells.nth(3).locator('.badge')).not.toHaveClass(/\bok\b/);
-    }
+    await expect(cells.nth(3).locator('.badge')).toHaveText(run.qaOutcome ?? 'unknown');
   }
 });
 

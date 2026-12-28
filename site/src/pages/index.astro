@@ -1,10 +1,10 @@
 ---
 import Layout from '../layouts/Layout.astro';
-import { displayLanes, duration, laneLabel, laneState, productEvidenceCounts, productDisplayName, productOf, stampOf, state, when } from '../dashboard.mjs';
+import { duration, laneLabel, laneState, productEvidenceCounts, productDisplayName, productLanes, productOf, stampOf, state, when } from '../dashboard.mjs';
 import data from '../data/runs.json';
 
 const { generated, runs = [] } = data;
-const lanes = displayLanes(data);
+const lanes = productLanes(data.lanes);
 const productName = (run) => productDisplayName(productOf(run));
 // A digest is long; the card shows its algorithm and first 12 hex characters.
 const shortDigest = (digest) => (typeof digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(digest)
@@ -24,7 +24,7 @@ const grouped = KIND_ORDER
   .map((kind) => ({ kind, label: KIND_LABEL[kind], lanes: lanes.filter((l) => l.kind === kind) }))
   .filter((g) => g.lanes.length);
 
-// Retained runs are newest first. Carry-over and legacy records are not actual QA.
+// Retained runs are newest first. A carry-over is not a new QA run.
 const historicalQA = new Map();
 for (const run of runs) {
   const key = productOf(run);
@@ -82,7 +82,7 @@ const retained = runs.length;
           <small>in published snapshot</small>
         </div>
       </div>
-      <p class="legend">Image QA badges: passed = fresh Behave evidence; failed = confirmed failure (stale failures stay red but do not establish current image status); unknown = missing, unchanged poll, or legacy evidence; stale = poll older than 6 hours at snapshot generation (old success is not green). Unknown and stale counts overlap for old unverified polls; stale also includes old failures. Workflow phase is separate; other workflow badges describe execution only, not image QA. No retained runs does not establish whether the collector or its credentials are healthy.</p>
+      <p class="legend">Image QA badges: passed = fresh Behave evidence; failed = confirmed failure (stale failures stay red but do not establish current image status); unknown = no verified QA result; stale = poll older than 6 hours at snapshot generation (old success is not green). Unknown and stale counts overlap for old unverified polls; stale also includes old failures. Workflow phase is separate; other workflow badges describe execution only, not image QA. No retained runs does not establish whether the collector or its credentials are healthy.</p>
 
       {grouped.map((group, i) => (
         <section class="group">
@@ -94,7 +94,7 @@ const retained = runs.length;
           </div>
           <div class="cards">
             {group.lanes.map((lane) => {
-              const product = productName(lane.latest) || productName({ laneKey: lane.laneKey });
+              const product = productName(lane);
               const status = laneState(lane, generated);
               return (
               <article class={`card ${status}`}>
@@ -108,7 +108,7 @@ const retained = runs.length;
                 {product ? (
                   <p class="meta">Poll execution: <span class={`badge ${lane.latest ? state(lane.latest.phase) : 'unknown'}`}>{lane.latest?.phase || 'no record'}</span> · Last actual QA in retained runs: {historicalQA.get(lane.laneKey) || 'not verified in this snapshot'} (historical, not current status)</p>
                 ) : <p class="meta">Workflow phase: {lane.latest?.phase || 'no record'} · not product QA</p>}
-                {lane.latest?.result && <p class="result">Reported result: {lane.latest.result}{!lane.latest.qaOutcome ? ' (legacy, unverified)' : ''}</p>}
+                {lane.latest?.result && <p class="result">Reported result: {lane.latest.result}</p>}
                 {shortDigest(lane.latest?.digest) && (
                   <p class="meta">Digest: <span class="mono">{shortDigest(lane.latest.digest)}</span></p>
                 )}
@@ -150,10 +150,10 @@ const retained = runs.length;
                   <td class="mono nowrap">{run.name}</td>
                   <td>{productName(run) ? `${productName(run)} · ` : ''}{run.label}</td>
                   <td><span class={`badge ${state(run.phase)}`}>{run.phase}</span></td>
-                  <td><span class={`badge ${productName(run) ? (run.qaOutcome === 'passed' || run.qaOutcome === 'carried' ? 'ok' : run.qaOutcome === 'failed' ? 'danger' : 'unknown') : 'unknown'}`}>{productName(run) ? (run.qaOutcome || 'legacy unknown') : 'not product QA'}</span></td>
+                  <td><span class={`badge ${productName(run) ? (run.qaOutcome === 'passed' || run.qaOutcome === 'carried' ? 'ok' : run.qaOutcome === 'failed' ? 'danger' : 'unknown') : 'unknown'}`}>{productName(run) ? (run.qaOutcome || 'unknown') : 'not product QA'}</span></td>
                   <td class="nowrap mono dim">{when(run.started)}</td>
                   <td class="nowrap mono dim">{duration(run.durationSeconds)}</td>
-                  <td class="result-cell">{run.result || '—'}{productName(run) && !run.qaOutcome && run.result ? ' (legacy, unverified)' : ''}</td>
+                  <td class="result-cell">{run.result || '—'}</td>
                 </tr>
               ))}
             </tbody>

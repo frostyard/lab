@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-28",
+  "scope": "lab documentation",
+  "correction": "When retiring a compatibility path, update the quality guide and relevant design and spec pages with the new behavior for legacy inputs.",
+  "evidence": "Housekeeping cross-review of f19c47c3: the quality guide still described pulling with the retired policy layout, and the reporting design still described grouping legacy product polls by workflow name.",
+  "promoted_to": "AGENTS.md"
+}

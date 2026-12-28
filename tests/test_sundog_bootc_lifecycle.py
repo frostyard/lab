@@ -104,13 +104,12 @@ def test_catalog_selects_the_sundog_entry(qa):
 
 def test_policy_check_needs_the_sundog_repository_rule(qa):
     policy = shipped()
-    assert qa.policy_ok(policy, SUNDOG)
+    assert qa.policy_ok(policy)
     del policy["transports"]["docker"][SUNDOG]
-    assert not qa.policy_ok(policy, SUNDOG)
-    assert qa.policy_ok(policy, SNOW) and qa.policy_ok(policy, FLOE)
+    assert not qa.policy_ok(policy)
     weak = shipped()
     weak["transports"]["docker"][SUNDOG] = [{"type": "insecureAcceptAnything"}]
-    assert not qa.policy_ok(weak, SUNDOG)
+    assert not qa.policy_ok(weak)
 
 
 def test_committed_sundog_manifest_validates(qa):

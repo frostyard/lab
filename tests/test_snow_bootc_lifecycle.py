@@ -758,7 +758,7 @@ PHASES = ("installed-n", "stage", "boot-n-plus-1", "rollback", "boot-n")
 # it) and observed on Snow 20261026105903.
 SIGNED = [{"type": "sigstoreSigned", "keyPath": "/usr/lib/snosi/cosign.pub", "signedIdentity": {"type": "matchRepository"}}]
 SHIPPED_POLICY = {"default": [{"type": "reject"}], "transports": {
-    "docker": {f"ghcr.io/frostyard/{name}": SIGNED for name in ("cayo", "floe", "snow", "snowfield", "sundog")},
+    "docker": {f"ghcr.io/frostyard/{name}": SIGNED for name in ("floe", "snow", "snowfield", "sundog")},
     **{name: {"": [{"type": "insecureAcceptAnything"}]} for name in
        ("containers-storage", "tarball", "docker-archive", "oci-archive", "dir", "oci")}}}
 # systemd-cryptenroll's signed-policy token as observed on Snow (no secrets).
@@ -1091,7 +1091,8 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     root = tmp_path / "root"
     root.mkdir()
     (root / "boot_id").write_text("12345678-1234-4234-8234-123456789abc\n")
-    (root / "policy.json").write_text(json.dumps(SHIPPED_POLICY))
+    (root / "policy.json").write_text(json.dumps(permissive_system_policy(SHIPPED_POLICY)))
+    (root / "bootc-policy.json").write_text(json.dumps(SHIPPED_POLICY))
     (root / "key").write_bytes(b"public-key")
     (root / "update-check").write_text("outcome=staged\n")
     (root / "update-staged").write_text(STAGED_FILE)
@@ -1105,7 +1106,6 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     (esp / UKI_PATH.lstrip("/")).parent.mkdir(parents=True)
     (esp / UKI_PATH.lstrip("/")).write_bytes(b"mock-uki")
     (esp / "loader/entries/snow.conf").write_text("title Snow\nuki " + UKI_PATH + "\n")
-    # No strict update policy file: the image predates snosi ADR-0025.
     monkeypatch.setattr(qa, "GUEST_PATHS", {"boot_id": root / "boot_id", "policy": root / "policy.json",
         "update_policy": root / "bootc-policy.json",
         "key": root / "key", "update_check": root / "update-check", "update_staged": root / "update-staged",
@@ -1198,7 +1198,8 @@ def test_guest_stage_probes_and_emits_allowlisted_single_record(qa, tmp_path, mo
     assert payload["cmdline_lockdown"] == "integrity"
     assert payload["cmdline"] == ["rw", "composefs=?<hex>", "lockdown=integrity", "console=tty0"]
     if action:
-        assert calls.index(["podman", "pull", m["target_ref"]]) < calls.index(action)
+        pull = ["podman", "pull", "--signature-policy", str(root / "bootc-policy.json"), m["target_ref"]]
+        assert calls.index(pull) < calls.index(action)
         assert calls.index(action) < calls.index(["journalctl", "-q", "-k", "-b", "--no-pager"])
     if hold_fault == "held":
         assert calls.index(action) < calls.index(updater)
@@ -2619,7 +2620,8 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
     (creds / "unit_started").write_text("1000.00\n")
     (tmp_path / "uptime").write_text("1000.00 50.00\n")
     for key, value in {"boot_id": "12345678-1234-4234-8234-123456789abc",
-                       "policy": json.dumps(SHIPPED_POLICY),
+                       "policy": json.dumps(permissive_system_policy(SHIPPED_POLICY)),
+                       "bootc-policy.json": json.dumps(SHIPPED_POLICY),
                        "key": "public-key", "update_check": "outcome=staged\n", "update_staged": STAGED_FILE,
                        "osrelease": KERNEL + "\n"}.items():
         (tmp_path / key).write_text(value)
@@ -2633,7 +2635,6 @@ def test_guest_never_emits_evidence_for_failed_probe_or_action(qa, tmp_path, mon
     (esp / "loader/entries/snow.conf").write_text("uki " + (UKI_PATH.replace("d" * 128, "a" * 128) if damage == "bls_wrong" else UKI_PATH) + "\n" + ("linux /vmlinuz\n" if damage == "bls_linux" else ""))
     (tmp_path / "lockdown").write_text("none [integrity] confidentiality\n")
     (tmp_path / "cmdline").write_text("rw lockdown=integrity console=tty0")
-    # update_policy is absent: this image predates snosi ADR-0025.
     monkeypatch.setattr(qa, "GUEST_PATHS", {**{key: tmp_path / key for key in
         ("boot_id", "policy", "key", "update_check", "update_staged", "uptime", "osrelease", "lockdown", "cmdline")},
         "update_policy": tmp_path / "bootc-policy.json", "esp": esp})
@@ -3921,14 +3922,8 @@ def test_host_shutdown_wait_includes_the_guest_publish_margin(qa):
     assert qa.PUBLISH_MARGIN >= qa.PUBLISH_WAIT + qa.PUBLISH_HOLD + qa.PUBLISH_RESERVE
 
 
-@pytest.mark.parametrize("change", [
-    lambda p: None,
-    lambda p: p["transports"]["docker"].pop("ghcr.io/frostyard/cayo"),   # fewer signed repos is fine
-])
-def test_guest_policy_accepts_the_shipped_snosi_policy(qa, change):
-    policy = json.loads(json.dumps(SHIPPED_POLICY))
-    change(policy)
-    assert qa.policy_ok(policy)
+def test_guest_policy_accepts_the_shipped_snosi_policy(qa):
+    assert qa.policy_ok(SHIPPED_POLICY)
 
 
 @pytest.mark.parametrize("change", [
@@ -3949,8 +3944,7 @@ def test_guest_policy_rejects_weakened_policies(qa, change):
     assert not qa.policy_ok(policy)
 
 
-# snosi ADR-0025: an image may ship the strict policy in /usr and a permissive
-# system policy in /etc. The guest then pulls with the strict update policy.
+# snosi ADR-0025 puts the strict update policy in /usr and the system policy in /etc.
 NEW_LAYOUT_PATH = "/usr/lib/snosi/containers/bootc-policy.json"
 
 
@@ -3962,9 +3956,8 @@ def permissive_system_policy(strict):
 def policy_world(qa, tmp_path, monkeypatch, *, update=None, system=None, raw_update=None):
     """A guest that reaches the policy gate and the pull of N+1.
 
-    `update` is the parsed strict update policy in /usr, or None for an image
-    before snosi ADR-0025, which ships no such file. `raw_update` writes those
-    bytes to that path instead, so a present file can hold anything. The fake
+    `update` is the parsed strict update policy in /usr, or None to omit it.
+    `raw_update` writes those bytes to that path instead. The fake
     podman answers the pull and then reports the wrong digest, so the probe
     stops after the pull command the test inspects.
     """
@@ -4023,13 +4016,12 @@ def test_guest_pulls_with_the_strict_update_policy_of_a_new_layout_image(qa, tmp
     assert not any("--tls-verify" in argument for command in calls for argument in command)
 
 
-def test_guest_keeps_the_plain_pull_on_an_old_layout_image(qa, tmp_path, monkeypatch):
-    # Before snosi ADR-0025 the strict policy is /etc/containers/policy.json itself.
-    creds, calls = policy_world(qa, tmp_path, monkeypatch, update=None)
-    with pytest.raises(qa.GateError, match="^pull_digest$"):
+def test_guest_rejects_the_old_layout_before_pulling(qa, tmp_path, monkeypatch):
+    # A strict /etc policy is not a substitute for the explicit update policy.
+    creds, calls = policy_world(qa, tmp_path, monkeypatch, system=SHIPPED_POLICY)
+    with pytest.raises(qa.GateError, match="^policy$"):
         qa.guest(creds)
-    assert ["podman", "pull", f"{REPO}:qa-controlled"] in calls
-    assert not any("--signature-policy" in argument for command in calls for argument in command)
+    assert not any(command[:2] == ["podman", "pull"] for command in calls)
 
 
 @pytest.mark.parametrize("change", [
@@ -4075,36 +4067,11 @@ def test_guest_rejects_a_new_layout_image_that_omits_a_frostyard_scope(qa, tmp_p
     assert not any(command[:2] == ["podman", "pull"] for command in calls)
 
 
-CAYO = "ghcr.io/frostyard/cayo"
-
-
-@pytest.mark.parametrize("change", [
-    lambda docker: None,                # an older image still names the retired cayo scope
-    lambda docker: docker.pop(CAYO),    # a newer image names only the four products
-], ids=["with-cayo", "without-cayo"])
-def test_guest_accepts_an_update_policy_with_or_without_the_retired_cayo_scope(qa, tmp_path, monkeypatch, change):
-    # Cayo was renamed to Floe (core ADR-0046): the lane tests N and N+1 across
-    # the snosi image that drops the cayo scope, so both scope sets pass.
+@pytest.mark.parametrize("extra_scope", ["ghcr.io/frostyard/cayo", "ghcr.io/frostyard/x"])
+def test_guest_rejects_an_update_policy_with_an_extra_scope(qa, tmp_path, monkeypatch, extra_scope):
+    # Even a correctly signed extra scope is not in the current product roster.
     strict = json.loads(json.dumps(SHIPPED_POLICY))
-    change(strict["transports"]["docker"])
-    creds, calls = policy_world(qa, tmp_path, monkeypatch, update=strict,
-                                system=permissive_system_policy(strict))
-    with pytest.raises(qa.GateError, match="^pull_digest$"):
-        qa.guest(creds)
-    assert any(command[:3] == ["podman", "pull", "--signature-policy"] for command in calls)
-
-
-@pytest.mark.parametrize("change", [
-    lambda docker: docker.pop("ghcr.io/frostyard/floe"),
-    lambda docker: (docker.pop(CAYO), docker.pop("ghcr.io/frostyard/floe")),
-    lambda docker: docker.__setitem__("ghcr.io/frostyard/x", SIGNED),
-    lambda docker: (docker.pop(CAYO), docker.__setitem__("ghcr.io/frostyard/x", SIGNED)),
-], ids=["without-floe", "without-cayo-and-floe", "unknown-extra", "unknown-instead-of-cayo"])
-def test_guest_rejects_an_update_policy_with_another_scope_set(qa, tmp_path, monkeypatch, change):
-    # Only the four product scopes, with or without cayo, are strict: a missing
-    # product scope or an unknown extra scope fails before any pull.
-    strict = json.loads(json.dumps(SHIPPED_POLICY))
-    change(strict["transports"]["docker"])
+    strict["transports"]["docker"][extra_scope] = SIGNED
     creds, calls = policy_world(qa, tmp_path, monkeypatch, update=strict,
                                 system=permissive_system_policy(strict))
     with pytest.raises(qa.GateError, match="^policy$"):
@@ -4113,8 +4080,7 @@ def test_guest_rejects_an_update_policy_with_another_scope_set(qa, tmp_path, mon
 
 
 def test_guest_rejects_a_present_update_policy_that_is_null(qa, tmp_path, monkeypatch):
-    # The file exists, so the image is a new layout: a literal null is invalid
-    # JSON for a policy and must not fall back to the old layout.
+    # A present file with a null policy must also fail before the pull.
     creds, calls = policy_world(qa, tmp_path, monkeypatch, raw_update=b"null\n")
     with pytest.raises(qa.GateError, match="^policy$"):
         qa.guest(creds)
@@ -4122,7 +4088,6 @@ def test_guest_rejects_a_present_update_policy_that_is_null(qa, tmp_path, monkey
 
 
 def test_guest_rejects_the_permissive_system_policy_without_an_update_policy(qa, tmp_path, monkeypatch):
-    # No file in /usr and a permissive /etc: the old layout check rejects it.
     strict = json.loads(json.dumps(SHIPPED_POLICY))
     creds, calls = policy_world(qa, tmp_path, monkeypatch, update=None,
                                 system=permissive_system_policy(strict))

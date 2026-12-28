@@ -26,9 +26,9 @@ from test_snow_bootc_lifecycle import (  # noqa: F401  (qa is the ConfigMap fixt
 BOOT_ID = "01234567-89ab-4cde-8f01-23456789abcd"
 SECOND_BOOT_ID = "11234567-89ab-4cde-8f01-23456789abcd"
 LOGIN_PLAN = {"session_wait": 120, "app_wait": 60}
-DETAIL = ("phase=login-1 dm=gdm autologin=yes session=wayland started=first-setup "
-          "entries=org.frostyard.FirstSetup.autostart.desktop mark_done=first-setup:0 "
-          "markers=first-setup waited=35")
+DETAIL = ("phase=login-1 dm=gdm autologin=yes session=wayland started=chairlift "
+          "entries=org.frostyard.ChairLift.FirstRun.desktop mark_done=chairlift:0 "
+          "markers=chairlift waited=35")
 
 
 def scripts():
@@ -52,10 +52,9 @@ def login_record(phase="login-1", **overrides):
     record = dict(phase=phase, nonce=NONCE, boot_id=BOOT_ID, booted_digest=N,
                   display_manager="gdm", autologin=True,
                   session={"type": "wayland", "class": "user", "state": "active", "desktop": "plasmax11"},
-                  entries=[], apps={"first-setup": {"entry": False, "binary": False},
-                                    "chairlift": {"entry": False, "binary": False}},
+                  entries=[], apps={"chairlift": {"entry": False, "binary": False}},
                   started=[], mark_done=[],
-                  markers={"first-setup": False, "chairlift": False}, waited=35)
+                  markers={"chairlift": False}, waited=35)
     record.update(overrides)
     return record
 
@@ -305,12 +304,6 @@ def write_process(root, pid, argv, uid=1000):
     (folder / "cmdline").write_bytes(b"".join(part.encode() + b"\0" for part in argv))
 
 
-def drop_process(root, pid):
-    for path in sorted((root / "proc" / str(pid)).rglob("*"), reverse=True):
-        path.unlink()
-    (root / "proc" / str(pid)).rmdir()
-
-
 def login_guest(qa, tmp_path, monkeypatch, *, phase="login-1", product="snow", dm="gdm",
                 session="wayland", journal=b"", pw_dir="/home/snowqa", app_wait=60,
                 entries=(), binaries=(), processes=(), on_sleep=None, mark_done_rc=0,
@@ -349,7 +342,6 @@ def login_guest(qa, tmp_path, monkeypatch, *, phase="login-1", product="snow", d
     if home is not None:
         (home / ".config").mkdir(parents=True)
         if markers:
-            (home / ".config/snow-first-setup.done").write_text("")
             (home / ".config/chairlift").mkdir()
             (home / ".config/chairlift/first-run.done").write_text("")
     for pid, argv in processes:
@@ -388,8 +380,6 @@ def login_guest(qa, tmp_path, monkeypatch, *, phase="login-1", product="snow", d
             if "--mark-done" in args:
                 (home / ".config/chairlift").mkdir(parents=True, exist_ok=True)
                 (home / ".config/chairlift/first-run.done").write_text("")
-            if args[-1].endswith("complete-setup"):
-                (home / ".config/snow-first-setup.done").write_text("")
             return mark_done_rc, b""
         pytest.fail(f"unexpected login tool {args}")
 
@@ -414,47 +404,16 @@ def login_payload(qa, line):
     return json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
 
 
-def test_guest_login_records_first_setup_running_on_the_first_login(qa, tmp_path, monkeypatch):
-    credentials, root, calls = login_guest(
+def test_guest_login_ignores_the_retired_first_setup_process(qa, tmp_path, monkeypatch):
+    credentials, _, calls = login_guest(
         qa, tmp_path, monkeypatch,
-        entries=["etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop"],
         binaries=["usr/bin/snow-first-setup"],
         processes=[("101", ["/usr/bin/snow-first-setup", "--autostart"])])
     record = login_payload(qa, qa.login(credentials))
-    assert set(record) == qa.LOGIN_RECORD_FIELDS
-    assert record["phase"] == "login-1" and record["boot_id"] == BOOT_ID
-    assert record["booted_digest"] == N
-    assert record["display_manager"] == "gdm" and record["autologin"] is True
-    assert record["session"] == {"type": "wayland", "class": "user", "state": "active",
-                                 "desktop": "plasmax11"}
-    assert record["entries"] == [
-        str(root / "etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop")]
-    assert record["apps"] == {"first-setup": {"entry": True, "binary": True},
-                              "chairlift": {"entry": False, "binary": False}}
-    # The same pid in two consecutive polls: the app ran, and the whole window
-    # is watched before any mark-done command runs.
-    assert record["started"] == ["first-setup"] and record["waited"] == 60
-    assert record["mark_done"] == [{"app": "first-setup", "rc": 0}]
-    assert record["markers"] == {"first-setup": True, "chairlift": False}
-    assert ["runuser", "-u", "snowqa", "--"] == calls[-1][:4]
-    assert calls[-1][-1].endswith("complete-setup")
-    assert "HOME=/home/snowqa" in calls[-1] and "XDG_RUNTIME_DIR=/run/user/1000" in calls[-1]
-
-
-def test_guest_login_does_not_count_a_gate_process_seen_only_once(qa, tmp_path, monkeypatch):
-    root = tmp_path / "root"
-
-    def gone(clock):
-        if (root / "proc" / "101").exists():
-            drop_process(root, "101")
-
-    credentials, root, _ = login_guest(
-        qa, tmp_path, monkeypatch, app_wait=30,
-        processes=[("101", ["/usr/bin/snow-first-setup"])], on_sleep=gone)
-    record = login_payload(qa, qa.login(credentials))
+    assert record["apps"] == {"chairlift": {"entry": False, "binary": False}}
+    assert record["markers"] == {"chairlift": False}
     assert record["started"] == [] and record["mark_done"] == []
-    # The full window was observed, then the session ended without an app.
-    assert record["waited"] == 30
+    assert all(call[0] != "runuser" for call in calls)
 
 
 def test_guest_login_records_chairlift_presented_then_marks_it_done(qa, tmp_path, monkeypatch):
@@ -464,19 +423,30 @@ def test_guest_login_records_chairlift_presented_then_marks_it_done(qa, tmp_path
         binaries=["usr/bin/chairlift-first-run"],
         journal=b"chairlift[900]: first-run: window presented\n")
     record = login_payload(qa, qa.login(credentials))
-    assert record["started"] == ["chairlift"]
+    assert set(record) == qa.LOGIN_RECORD_FIELDS
+    assert record["phase"] == "login-1" and record["boot_id"] == BOOT_ID
+    assert record["booted_digest"] == N
+    assert record["display_manager"] == "gdm" and record["autologin"] is True
+    assert record["session"] == {"type": "wayland", "class": "user", "state": "active",
+                                 "desktop": "plasmax11"}
+    assert record["entries"] == [
+        str(root / "etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop")]
+    assert record["apps"] == {"chairlift": {"entry": True, "binary": True}}
+    assert record["started"] == ["chairlift"] and record["waited"] == 60
     assert record["mark_done"] == [{"app": "chairlift", "rc": 0}]
-    assert record["markers"]["chairlift"] is True
+    assert record["markers"] == {"chairlift": True}
+    assert calls[-1][:4] == ["runuser", "-u", "snowqa", "--"]
+    assert "HOME=/home/snowqa" in calls[-1] and "XDG_RUNTIME_DIR=/run/user/1000" in calls[-1]
     assert calls[-1][-2:] == ["/usr/bin/chairlift-first-run", "--mark-done"]
 
 
 def test_guest_login_marks_a_failed_first_run_without_failing_the_record(qa, tmp_path, monkeypatch):
     credentials, _, _ = login_guest(
         qa, tmp_path, monkeypatch, mark_done_rc=1,
-        processes=[("101", ["/usr/bin/snow-first-setup"])])
+        journal=b"chairlift[900]: first-run: window presented\n")
     record = login_payload(qa, qa.login(credentials))
-    assert record["started"] == ["first-setup"]
-    assert record["mark_done"] == [{"app": "first-setup", "rc": 1}]
+    assert record["started"] == ["chairlift"]
+    assert record["mark_done"] == [{"app": "chairlift", "rc": 1}]
 
 
 def test_guest_login_second_boot_never_marks_done_and_watches_the_whole_window(qa, tmp_path, monkeypatch):
@@ -547,11 +517,11 @@ def run_login_phase(qa, tmp_path, serial_text, phase="login-1", nonce=NONCE, pri
 
 
 def test_login_phase_accepts_one_record_and_writes_it(qa, tmp_path, capsys):
-    record = login_record(started=["first-setup"], mark_done=[{"app": "first-setup", "rc": 0}],
-                          markers={"first-setup": True, "chairlift": False})
+    record = login_record(started=["chairlift"], mark_done=[{"app": "chairlift", "rc": 0}],
+                          markers={"chairlift": True})
     assert run_login_phase(qa, tmp_path, login_serial(qa, record))[0] == 0
     out = tmp_path / "login-1.json"
-    assert capsys.readouterr().out.splitlines() == [BOOT_ID, "started=first-setup", "session=wayland"]
+    assert capsys.readouterr().out.splitlines() == [BOOT_ID, "started=chairlift", "session=wayland"]
     assert out.stat().st_mode & 0o777 == 0o600
     assert json.loads(out.read_text()) == record
 
@@ -604,15 +574,15 @@ def test_login_phase_accepts_a_record_only_the_kernel_log_carried(qa, tmp_path, 
     (lambda r: r.update(entries=["etc/xdg/autostart/x.desktop"]), "record_entries"),
     (lambda r: r.update(entries=["/etc/xdg/autostart/%s.desktop" % ("x" * 200)]), "record_entries"),
     (lambda r: r.update(entries=["/etc/xdg/autostart/%s" % ("x.desktop",)] * 17), "record_entries"),
-    (lambda r: r.update(apps={"first-setup": {"entry": True}}), "record_apps"),
-    (lambda r: r.update(apps={"first-setup": {"entry": True, "binary": "yes"},
-                              "chairlift": {"entry": False, "binary": False}}), "record_apps"),
-    (lambda r: r.update(started=["first-setup", "first-setup"]), "record_started"),
+    (lambda r: r.update(apps={"chairlift": {"entry": True}}), "record_apps"),
+    (lambda r: r["apps"].update({"first-setup": {"entry": True, "binary": True}}), "record_apps"),
+    (lambda r: r.update(apps={"chairlift": {"entry": True, "binary": "yes"}}), "record_apps"),
+    (lambda r: r.update(started=["chairlift", "chairlift"]), "record_started"),
     (lambda r: r.update(started=["other-app"]), "record_started"),
-    (lambda r: r.update(mark_done=[{"app": "first-setup", "rc": True}]), "record_mark_done"),
+    (lambda r: r.update(mark_done=[{"app": "chairlift", "rc": True}]), "record_mark_done"),
     (lambda r: r.update(mark_done=[{"app": "other-app", "rc": 0}]), "record_mark_done"),
-    (lambda r: r.update(markers={"first-setup": True}), "record_markers"),
-    (lambda r: r.update(markers={"first-setup": True, "chairlift": "no"}), "record_markers"),
+    (lambda r: r.update(markers={}), "record_markers"),
+    (lambda r: r.update(markers={"chairlift": "no"}), "record_markers"),
     (lambda r: r.update(waited="35"), "record_waited"),
     (lambda r: r.update(waited=-1), "record_waited"),
 ])
@@ -677,11 +647,10 @@ def two_records(first=None, second=None):
     # Floe is headless: there is no first-run autostart entry at all.
     ([login_record(display_manager=None, autologin=False, session=None)], "floe", "headless-no-entry"),
     ([login_record(display_manager=None, autologin=False, session=None,
-                   entries=["/etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop"])],
+                   entries=["/etc/xdg/autostart/org.example.InitialSetup.desktop"])],
      "floe", "headless-entry"),
     ([login_record(display_manager=None, autologin=False, session=None,
-                   apps={"first-setup": {"entry": False, "binary": True},
-                         "chairlift": {"entry": False, "binary": False}})], "floe", "headless-entry"),
+                   apps={"chairlift": {"entry": False, "binary": True}})], "floe", "headless-entry"),
     # A desktop product whose display manager was never named proves nothing.
     ([login_record(display_manager=None, autologin=False, session=None)], "snow",
      "unproven-no-display-manager"),
@@ -689,22 +658,17 @@ def two_records(first=None, second=None):
     ([login_record(session=None)], "snow", "unproven-no-session"),
     ([login_record()], "snow", "unproven-no-second-login"),
     (two_records(), "snow", "none"),
-    (two_records({"started": ["first-setup"], "mark_done": [{"app": "first-setup", "rc": 0}],
-                  "markers": {"first-setup": True, "chairlift": False}}), "snow", "first-setup-once"),
-    (two_records({"started": ["first-setup"], "mark_done": [{"app": "first-setup", "rc": 0}]}),
-     "snow", "first-setup-once-mark-done-failed"),
-    (two_records({"started": ["first-setup"], "mark_done": [{"app": "first-setup", "rc": 1}],
-                  "markers": {"first-setup": True, "chairlift": False}}),
-     "snow", "first-setup-once-mark-done-failed"),
-    (two_records({"started": ["chairlift", "first-setup"],
-                  "mark_done": [{"app": "chairlift", "rc": 0}, {"app": "first-setup", "rc": 0}],
-                  "markers": {"first-setup": True, "chairlift": True}}), "snow", "both-once"),
-    (two_records({"started": ["first-setup"], "mark_done": [{"app": "first-setup", "rc": 0}],
-                  "markers": {"first-setup": True, "chairlift": False}},
-                 {"started": ["first-setup"]}), "snow", "repeated-first-setup"),
+    (two_records({"started": ["chairlift"], "mark_done": [{"app": "chairlift", "rc": 0}],
+                  "markers": {"chairlift": True}}), "snow", "chairlift-once"),
+    (two_records({"started": ["chairlift"], "mark_done": [{"app": "chairlift", "rc": 0}]}),
+     "snow", "chairlift-once-mark-done-failed"),
+    (two_records({"started": ["chairlift"], "mark_done": [{"app": "chairlift", "rc": 1}],
+                  "markers": {"chairlift": True}}),
+     "snow", "chairlift-once-mark-done-failed"),
+    (two_records({"started": ["chairlift"], "mark_done": [{"app": "chairlift", "rc": 0}],
+                  "markers": {"chairlift": True}},
+                 {"started": ["chairlift"]}), "snow", "repeated-chairlift"),
     (two_records({}, {"started": ["chairlift"]}), "snow", "late-chairlift"),
-    (two_records({"started": ["first-setup"]}, {"started": ["chairlift"]}),
-     "snow", "repeated-chairlift+first-setup"),
 ])
 def test_login_report_summaries(qa, tmp_path, capsys, records, product, summary):
     assert run_login_report(qa, tmp_path, *records, product=product) == 0
@@ -717,10 +681,10 @@ def test_login_report_summaries(qa, tmp_path, capsys, records, product, summary)
 
 def test_login_report_detail_line_names_the_evidence(qa, tmp_path, capsys):
     record = login_record(
-        started=["first-setup"],
-        entries=["/etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop"],
-        mark_done=[{"app": "first-setup", "rc": 0}],
-        markers={"first-setup": True, "chairlift": False})
+        started=["chairlift"],
+        entries=["/etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop"],
+        mark_done=[{"app": "chairlift", "rc": 0}],
+        markers={"chairlift": True})
     assert run_login_report(qa, tmp_path, record) == 0
     assert capsys.readouterr().out.splitlines()[1] == DETAIL
 
@@ -911,7 +875,7 @@ STUB_RECORD = """import json, sys
 from pathlib import Path
 Path(sys.argv[7]).write_text(json.dumps({"stub": True}))
 print("%s")
-print("started=first-setup")
+print("started=chairlift")
 print("session=wayland")
 """ % BOOT_ID
 
@@ -920,7 +884,7 @@ def test_run_script_login_phase_records_the_boot_and_its_evidence(tmp_path):
     result, work, out, evidence = run_login_branch(tmp_path, STUB_RECORD)
     assert result.returncode == 0, result.stderr
     assert (out / "checks.txt").read_text() == (
-        "phase=login-1 boot_id=%s session=wayland started=first-setup\n" % BOOT_ID)
+        "phase=login-1 boot_id=%s session=wayland started=chairlift\n" % BOOT_ID)
     assert json.loads((evidence / "login-1.json").read_text()) == {"stub": True}
     assert (evidence / "checks.txt").read_text() == (out / "checks.txt").read_text()
     assert (evidence / "serial-channel.txt").read_text() == "phase=login-1 serial_record=1 kmsg_record=0\n"
@@ -965,8 +929,7 @@ def run_report_block(tmp_path, stdout, two_boots=True):
 
 
 @pytest.mark.parametrize("summary,verdict", [
-    ("first-setup-once", ""),
-    ("both-once", ""),
+    ("chairlift-once", ""),
     ("headless-no-entry", ""),
     ("unproven-no-autologin", "BLOCKED:first_login_unproven-no-autologin"),
     ("unproven-no-display-manager", "BLOCKED:first_login_unproven-no-display-manager"),
@@ -985,7 +948,7 @@ def test_run_script_reports_the_first_login_and_blocks_only_unproven(tmp_path, s
 
 @pytest.mark.parametrize("stdout", [
     'print("first_login=PASS")\n',
-    'print("first_login=First-Setup")\n',
+    'print("first_login=ChairLift")\n',
     'print("first_login=")\n',
     'print("something else")\n',
     'import sys\nsys.exit(1)\n',
@@ -1046,19 +1009,19 @@ def test_guest_login_reads_the_markers_in_the_accounts_own_home(qa, tmp_path, mo
                                           pw_dir="/var/home/snowqa", markers=True)
     autostart = root / "var/home/snowqa/.config/autostart"
     autostart.mkdir(parents=True)
-    (autostart / "org.frostyard.FirstSetup.autostart.desktop").write_text("[Desktop Entry]\n")
+    (autostart / "org.frostyard.ChairLift.FirstRun.desktop").write_text("[Desktop Entry]\n")
     record = login_payload(qa, qa.login(credentials))
-    assert record["markers"] == {"first-setup": True, "chairlift": True}
-    assert record["entries"] == [str(autostart / "org.frostyard.FirstSetup.autostart.desktop")]
+    assert record["markers"] == {"chairlift": True}
+    assert record["entries"] == [str(autostart / "org.frostyard.ChairLift.FirstRun.desktop")]
     assert not (root / "home/snowqa/.config").exists()
 
 
 def test_guest_login_marks_done_with_the_accounts_home(qa, tmp_path, monkeypatch):
     credentials, root, calls = login_guest(
         qa, tmp_path, monkeypatch, pw_dir="/var/home/snowqa",
-        processes=[("101", ["/usr/bin/snow-first-setup"])])
+        journal=b"chairlift[900]: first-run: window presented\n")
     record = login_payload(qa, qa.login(credentials))
-    assert record["mark_done"] == [{"app": "first-setup", "rc": 0}]
+    assert record["mark_done"] == [{"app": "chairlift", "rc": 0}]
     assert "HOME=/var/home/snowqa" in calls[-1]
 
 
@@ -1067,11 +1030,12 @@ def test_guest_login_without_an_account_home_records_no_marker(qa, tmp_path, mon
                                            markers=True)
     home = root / "home/snowqa"
     (home / ".config/autostart").mkdir(parents=True)
-    (home / ".config/snow-first-setup.done").write_text("")
-    (home / ".config/autostart/org.frostyard.FirstSetup.autostart.desktop").write_text("")
+    (home / ".config/chairlift").mkdir()
+    (home / ".config/chairlift/first-run.done").write_text("")
+    (home / ".config/autostart/org.frostyard.ChairLift.FirstRun.desktop").write_text("")
     record = login_payload(qa, qa.login(credentials))
-    # No account home: no user folder is scanned and both markers are false.
-    assert record["markers"] == {"first-setup": False, "chairlift": False}
+    # No account home: no user folder is scanned and the done marker is false.
+    assert record["markers"] == {"chairlift": False}
     assert record["entries"] == [] and record["session"] is None
 
 
@@ -1093,10 +1057,10 @@ def test_guest_login_skips_an_autostart_name_it_cannot_carry(qa, tmp_path, monke
     folder.mkdir(parents=True)
     # A name that matches the first-run pattern but not the safe path pattern.
     (folder / "first setup ü.desktop").write_text("[Desktop Entry]\n")
-    (folder / "org.frostyard.FirstSetup.autostart.desktop").write_text("[Desktop Entry]\n")
+    (folder / "org.frostyard.ChairLift.FirstRun.desktop").write_text("[Desktop Entry]\n")
     record = login_payload(qa, qa.login(credentials))
     # One odd file name is skipped; it never turns the record into an error.
-    assert record["entries"] == [str(folder / "org.frostyard.FirstSetup.autostart.desktop")]
+    assert record["entries"] == [str(folder / "org.frostyard.ChairLift.FirstRun.desktop")]
 
 
 def test_guest_login_reads_the_journal_once_after_the_window(qa, tmp_path, monkeypatch):
@@ -1129,14 +1093,12 @@ def test_guest_login_first_boot_watches_the_whole_window_for_a_late_app(qa, tmp_
                 if state["now"] >= 1020 else b"")
 
     credentials, _, _ = login_guest(
-        qa, tmp_path, monkeypatch, app_wait=60, on_sleep=track, journal=journal,
-        processes=[("101", ["/usr/bin/snow-first-setup"])])
+        qa, tmp_path, monkeypatch, app_wait=60, on_sleep=track, journal=journal)
     record = login_payload(qa, qa.login(credentials))
-    # first-setup runs from the start, the window is presented 20 s later, and
-    # mark-done must not have cut the observation short.
-    assert record["started"] == ["chairlift", "first-setup"]
+    # The window is presented 20 s after login, within the observation period.
+    assert record["started"] == ["chairlift"]
     assert record["waited"] == 60
-    assert [item["app"] for item in record["mark_done"]] == ["chairlift", "first-setup"]
+    assert [item["app"] for item in record["mark_done"]] == ["chairlift"]
 
 
 # --------------------------------------- review fixes (chairlift, sddm, host)
