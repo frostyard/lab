@@ -3179,39 +3179,28 @@ data:
                     "signedIdentity": {"type": "matchRepository"}}]
     LOCAL_TRANSPORTS = ("containers-storage", "tarball", "docker-archive", "oci-archive", "dir", "oci")
     # The strict update policy names these four repositories and no other: an
-    # omitted one would pull unsigned under the permissive system default. Cayo
-    # is now Floe (core ADR-0046); allow its scope while a tested image has it.
+    # omitted one would pull unsigned under the permissive system default.
     FROSTYARD_SCOPES = ("ghcr.io/frostyard/floe", "ghcr.io/frostyard/snow",
                         "ghcr.io/frostyard/snowfield", "ghcr.io/frostyard/sundog")
-    RETIRED_SCOPE = "ghcr.io/frostyard/cayo"
 
 
-    def policy_ok(policy, repo=REPO):
-        # The shipped snosi strict container policy
-        # (shared/bootc-secure/tree/usr/lib/snosi/containers/bootc-policy.json since
-        # snosi ADR-0025, shared/bootc-secure/tree/etc/containers/policy.json before
-        # it): reject by default; every registry repository it names is
-        # sigstore-signed with the pinned key, the product's repository (Snow,
-        # Floe, Snowfield or Sundog) exactly so; only local transports accept anything
-        # (run-snow-bootc-lifecycle-2tnjh audit, Snow 20261026105903).
+    def policy_ok(policy):
+        # The strict update policy (snosi ADR-0025) rejects by default, signs
+        # exactly the four product repositories, and trusts only local transports.
         if type(policy) is not dict or set(policy) != {"default", "transports"}:
             return False
         transports = policy["transports"]
         if policy["default"] != [{"type": "reject"}] or type(transports) is not dict:
             return False
         docker = transports.get("docker")
-        if type(docker) is not dict or docker.get(repo) != SNOW_POLICY or "" in docker:
-            return False
-        if not all(type(name) is str and name.startswith("ghcr.io/frostyard/") and rules == SNOW_POLICY
-                   for name, rules in docker.items()):
+        if docker != {repo: SNOW_POLICY for repo in FROSTYARD_SCOPES}:
             return False
         return all(name == "docker" or (name in LOCAL_TRANSPORTS and rules == {"": [{"type": "insecureAcceptAnything"}]})
                    for name, rules in transports.items())
 
 
     def system_policy_ok(system, strict):
-        # snosi ADR-0025: on an image that ships the strict update policy, the
-        # system policy at /etc/containers/policy.json accepts workload images by
+        # snosi ADR-0025: /etc/containers/policy.json accepts workload images by
         # default. Its transports must equal the strict policy's transports, so a
         # Frostyard repository pulled by name still verifies its signature.
         return (type(system) is dict and set(system) == {"default", "transports"} and
@@ -3265,28 +3254,14 @@ data:
                 return json.loads(raw, object_pairs_hook=pairs)
             except (ValueError, UnicodeError) as exc:
                 raise GateError("policy") from exc
-        # Presence decides the layout, not the parsed value: a present file with a
-        # literal null must fail, never fall back to the old layout.
-        has_update = GUEST_PATHS["update_policy"].exists()
-        parsed = read_policy("policy")
-        update = read_policy("update_policy") if has_update else None
-        if not has_update:
-            # An image before snosi ADR-0025 keeps the strict policy at /etc.
-            require(policy_ok(parsed, product_repo(m)), "policy")
-        else:
-            # A newer image keeps the strict policy in /usr and lets /etc accept
-            # workload images by default, so that policy must name every scope.
-            require(policy_ok(update, product_repo(m)), "policy")
-            require(set(update["transports"]["docker"]) - {RETIRED_SCOPE} == set(FROSTYARD_SCOPES), "policy")
-            require(system_policy_ok(parsed, update), "policy")
+        require(GUEST_PATHS["update_policy"].is_file(), "policy")
+        update = read_policy("update_policy")
+        require(policy_ok(update), "policy")
+        require(system_policy_ok(read_policy("policy"), update), "policy")
         key = GUEST_PATHS["key"].read_bytes()
         require(0 < len(key) <= 16384 and sha(key) == m["cosign_key_sha256"], "policy_key")
-        # When the image ships the strict update policy in /usr, the pull passes it
-        # with --signature-policy; otherwise it relies on the installed root policy.
-        # The probe never passes --tls-verify=false or a permissive policy.
-        pull = ["podman", "pull", m["target_ref"]]
-        if has_update:
-            pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
+        # Never rely on the permissive workload policy for this pull.
+        pull = ["podman", "pull", "--signature-policy", str(GUEST_PATHS["update_policy"]), m["target_ref"]]
         guest_command(pull, "policy_pull", timeout=action_timeout("policy_pull"))
         pulled = guest_command(["podman", "image", "inspect", "--format", "{{.Digest}}", m["target_ref"]], "pull_digest").decode().strip()
         # Podman may report a platform-child digest while skopeo resolved an

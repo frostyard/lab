@@ -31,110 +31,6 @@ SNOW = "ghcr.io/frostyard/snow"
 N, NEXT = snow.N, snow.NEXT
 KEY = "/usr/lib/snosi/cosign.pub"
 
-# shared/bootc-secure/tree/usr/lib/snosi/containers/bootc-policy.json of
-# frostyard/snosi since ADR-0025, byte-equal to the policy that
-# shared/bootc-secure/tree/etc/containers/policy.json held before it
-# (origin/main, 2026-10-28): it names five repositories, Snow and Floe among them.
-SHIPPED_POLICY_TEXT = """{
-  "default": [
-    {
-      "type": "reject"
-    }
-  ],
-  "transports": {
-    "docker": {
-      "ghcr.io/frostyard/cayo": [
-        {
-          "type": "sigstoreSigned",
-          "keyPath": "/usr/lib/snosi/cosign.pub",
-          "signedIdentity": {
-            "type": "matchRepository"
-          }
-        }
-      ],
-      "ghcr.io/frostyard/floe": [
-        {
-          "type": "sigstoreSigned",
-          "keyPath": "/usr/lib/snosi/cosign.pub",
-          "signedIdentity": {
-            "type": "matchRepository"
-          }
-        }
-      ],
-      "ghcr.io/frostyard/snow": [
-        {
-          "type": "sigstoreSigned",
-          "keyPath": "/usr/lib/snosi/cosign.pub",
-          "signedIdentity": {
-            "type": "matchRepository"
-          }
-        }
-      ],
-      "ghcr.io/frostyard/snowfield": [
-        {
-          "type": "sigstoreSigned",
-          "keyPath": "/usr/lib/snosi/cosign.pub",
-          "signedIdentity": {
-            "type": "matchRepository"
-          }
-        }
-      ],
-      "ghcr.io/frostyard/sundog": [
-        {
-          "type": "sigstoreSigned",
-          "keyPath": "/usr/lib/snosi/cosign.pub",
-          "signedIdentity": {
-            "type": "matchRepository"
-          }
-        }
-      ]
-    },
-    "containers-storage": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    },
-    "tarball": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    },
-    "docker-archive": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    },
-    "oci-archive": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    },
-    "dir": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    },
-    "oci": {
-      "": [
-        {
-          "type": "insecureAcceptAnything"
-        }
-      ]
-    }
-  }
-}
-"""
-
 
 SNOW_MANIFEST = snow.manifest   # the Snow builder, kept before floe_world patches the module
 
@@ -398,22 +294,13 @@ def test_catalog_selection_follows_the_product_not_the_other_entry(qa):
 # 4. The signature policy.
 
 def shipped():
-    return json.loads(SHIPPED_POLICY_TEXT)
+    return json.loads(json.dumps(snow.SHIPPED_POLICY))
 
 
 def test_shipped_policy_names_snow_and_floe_and_passes_for_both(qa):
     policy = shipped()
-    assert {FLOE, SNOW} <= set(policy["transports"]["docker"])
-    assert qa.policy_ok(policy)
-    assert qa.policy_ok(policy, SNOW)
-    assert qa.policy_ok(policy, FLOE)
-
-
-def test_policy_without_floe_fails_for_floe_and_still_passes_for_snow(qa):
-    policy = shipped()
-    del policy["transports"]["docker"][FLOE]
-    assert not qa.policy_ok(policy, FLOE)
-    assert qa.policy_ok(policy, SNOW)
+    assert set(policy["transports"]["docker"]) == {FLOE, SNOW,
+        "ghcr.io/frostyard/snowfield", "ghcr.io/frostyard/sundog"}
     assert qa.policy_ok(policy)
 
 
@@ -429,16 +316,15 @@ def test_policy_without_floe_fails_for_floe_and_still_passes_for_snow(qa):
 def test_policy_rejects_weakened_floe_policies(qa, change):
     policy = shipped()
     change(policy)
-    assert not qa.policy_ok(policy, FLOE)
+    assert not qa.policy_ok(policy)
 
 
-def test_weakened_snow_entry_does_not_fail_floe_but_fails_the_whole_policy(qa):
+def test_policy_rejects_a_weakened_snow_entry_even_if_floe_is_valid(qa):
     # Every named repository must still be signed exactly: a bad Snow entry
     # fails the policy for both products.
     policy = shipped()
     policy["transports"]["docker"][SNOW] = [{"type": "insecureAcceptAnything"}]
-    assert not qa.policy_ok(policy, FLOE)
-    assert not qa.policy_ok(policy, SNOW)
+    assert not qa.policy_ok(policy)
 
 
 def test_floe_guest_pulls_with_the_strict_update_policy_of_a_new_layout_image(
@@ -446,20 +332,6 @@ def test_floe_guest_pulls_with_the_strict_update_policy_of_a_new_layout_image(
     # snosi ADR-0025 ships the strict policy in /usr and a permissive system
     # policy in /etc; the Floe guest pulls with the strict one.
     strict = shipped()
-    creds, calls = snow.policy_world(qa, tmp_path, monkeypatch, update=strict,
-                                     system=snow.permissive_system_policy(strict))
-    with pytest.raises(qa.GateError, match="^pull_digest$"):
-        qa.guest(creds)
-    assert ["podman", "pull", "--signature-policy", str(tmp_path / "root/bootc-policy.json"),
-            f"{FLOE}:qa-controlled"] in calls
-
-
-def test_floe_guest_accepts_an_update_policy_without_the_retired_cayo_scope(
-        qa, floe_world, tmp_path, monkeypatch):
-    # Cayo was renamed to Floe (core ADR-0046); a snosi image that drops the
-    # cayo scope still passes the Floe policy gate.
-    strict = shipped()
-    del strict["transports"]["docker"]["ghcr.io/frostyard/cayo"]
     creds, calls = snow.policy_world(qa, tmp_path, monkeypatch, update=strict,
                                      system=snow.permissive_system_policy(strict))
     with pytest.raises(qa.GateError, match="^pull_digest$"):

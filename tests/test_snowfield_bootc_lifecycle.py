@@ -118,13 +118,12 @@ def test_catalog_selects_the_snowfield_entry(qa):
 def test_policy_check_needs_the_snowfield_repository_rule(qa):
     assert qa.PRODUCTS["snowfield"] == SNOWFIELD
     policy = shipped()
-    assert qa.policy_ok(policy, SNOWFIELD)
+    assert qa.policy_ok(policy)
     del policy["transports"]["docker"][SNOWFIELD]
-    assert not qa.policy_ok(policy, SNOWFIELD)
-    assert qa.policy_ok(policy, SNOW) and qa.policy_ok(policy, FLOE)
+    assert not qa.policy_ok(policy)
     weak = shipped()
     weak["transports"]["docker"][SNOWFIELD] = [{"type": "insecureAcceptAnything"}]
-    assert not qa.policy_ok(weak, SNOWFIELD)
+    assert not qa.policy_ok(weak)
 
 
 def test_committed_snowfield_manifest_validates(qa):
