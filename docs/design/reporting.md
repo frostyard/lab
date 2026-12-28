@@ -104,10 +104,9 @@ steps passed. `trigger` defaults to `scheduled` unless the workflow supplies a
 label; VM/installer runs are manual evidence, not continuous product QA. Other
 lanes' phases describe workflow execution only.
 
-Older snapshots may predate `laneKey`/`qaOutcome` publication and group all
-product polls under one `image-poller` lane. The dashboard separates those
-legacy runs by workflow name but leaves their QA outcome **unknown**, even
-when their `result` text looks conclusive. Two freshness checks apply. Poll
+The dashboard identifies product lanes by their published `laneKey`. It does
+not split a legacy mixed `image-poller` lane by workflow name or infer passing
+QA from `result` text when `qaOutcome` is missing. Two freshness checks apply. Poll
 evidence older than six hours by `generated` is stale: the poll stopped while
 publication went on. An old confirmed failure stays a failure with a stale
 qualifier; old unknown or not-run polls remain unverified and count as both

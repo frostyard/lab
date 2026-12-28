@@ -126,6 +126,10 @@ ADR-0018, ADR-0029). Edit only the canonical paths.
 
 ## Documentation rules
 
+When removing a compatibility path, check the quality guide and relevant design
+and spec pages for the old behavior. Document what happens to legacy inputs,
+including where the lane stops or whether the dashboard still recognizes them.
+
 `docs/` follows core's four-category shape — see the table and conventions
 in [docs/README.md](docs/README.md). `make verify` fails when a doc under
 `docs/` is not linked from `docs/README.md`. A plan in `docs/plans/` holds

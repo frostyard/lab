@@ -582,7 +582,7 @@ def test_login_phase_accepts_a_record_only_the_kernel_log_carried(qa, tmp_path, 
     (lambda r: r.update(mark_done=[{"app": "chairlift", "rc": True}]), "record_mark_done"),
     (lambda r: r.update(mark_done=[{"app": "other-app", "rc": 0}]), "record_mark_done"),
     (lambda r: r.update(markers={}), "record_markers"),
-    (lambda r: r.update(markers={"chairlift": True, "chairlift": "no"}), "record_markers"),
+    (lambda r: r.update(markers={"chairlift": "no"}), "record_markers"),
     (lambda r: r.update(waited="35"), "record_waited"),
     (lambda r: r.update(waited=-1), "record_waited"),
 ])
