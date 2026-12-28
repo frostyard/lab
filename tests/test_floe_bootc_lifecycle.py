@@ -616,7 +616,7 @@ def test_inspect_iso_passes_the_manifest_product_to_the_catalog_check(qa, tmp_pa
     seen = []
     monkeypatch.setattr(qa, "snow_catalog", lambda catalog, product="snow": seen.append(product) or True)
     monkeypatch.setattr(qa.subprocess, "run", floe_inspector(m, floe_catalog()))
-    qa.inspect_iso(image, tmp_path, m, b"index-key", b"cosign-key", b"mok-cert")
+    qa.inspect_iso(image, tmp_path, m, b"cosign-key", b"mok-cert")
     assert seen == ["floe"]
 
 
@@ -754,6 +754,43 @@ def test_the_same_line_twice_on_ttys0_is_one_record(floe_world, qa, tmp_path, ca
 
 
 # 9. The preflight tool and the run record.
+
+@pytest.mark.parametrize("embedded_mok", ["mok-cert", "other-cert"])
+def test_standalone_iso_preflight_checks_embedded_material_without_index_key(tmp_path, embedded_mok):
+    text = CHECKS_SH.read_text()
+    # Run just the extraction and comparisons: no download, package install,
+    # or registry contact. The archive contains only the listed fixture files.
+    start = text.index('if [[ -n ${off:-} ]]')
+    end = text.index('  # The catalog entry', start)
+    fixture = tmp_path / "archive"
+    for path, data in snow.EMBEDDED_FILES.items():
+        member = fixture / path
+        member.parent.mkdir(parents=True, exist_ok=True)
+        member.write_bytes(data if path != "usr/lib/snosi/mok.crt" else embedded_mok.encode())
+    (tmp_path / "cosign.pub").write_bytes(b"cosign-key")
+    (tmp_path / "mok.crt").write_bytes(b"mok-cert")
+    setup = """
+T=$1
+iso=fixture.iso
+off=4096
+check() { printf '%s %s\n' "$1" "$2"; }
+mcopy() { : > "${@: -1}"; }
+zstd() { :; }
+cpio() {
+    shift 2
+    for name in "$@"; do
+        install -D "$T/archive/$name" "$name" || return 1
+    done
+}
+"""
+    result = subprocess.run(["bash", "-c", setup + text[start:end] + "fi", "checks", str(tmp_path)],
+                            check=True, capture_output=True, text=True)
+    mok_status = "PASS" if embedded_mok == "mok-cert" else "FAIL"
+    assert result.stdout.splitlines() == [
+        "iso_initramfs PASS", "iso_embedded:/usr/lib/snosi/cosign.pub PASS",
+        f"iso_embedded:/usr/lib/snosi/mok.crt {mok_status}",
+    ]
+
 
 def test_checks_select_the_catalog_entry_by_the_manifest_product():
     text = CHECKS_SH.read_text()

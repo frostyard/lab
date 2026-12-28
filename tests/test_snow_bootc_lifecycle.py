@@ -180,7 +180,6 @@ EMBEDDED_FILES = {
     "usr/bin/firn": b"\x7fELF" + b"\x00" * 14 + b"\x3e\x00" + b"binary",
     "etc/firn/catalog.json": json.dumps(REAL_SHAPE_CATALOG).encode(),
     "usr/lib/snosi/cosign.pub": b"cosign-key",
-    "usr/lib/snosi/os-update-pubring.gpg": b"index-key",
     "usr/lib/snosi/mok.crt": b"mok-cert",
     "usr/bin/cosign": b"cosign-binary",
     "etc/snosi-installer-release": b"SNOSI_VERSION=20260924000000\n",
@@ -237,6 +236,9 @@ def fake_inspector(args, m, failure, member_prefix="./", duplicate_members=False
         records = f"pub:::::::::\nfpr:::::::::{fp}:\nsub:::::::::\nfpr:::::::::{'a' * 40}:\npub:::::::::\nfpr:::::::::{'b' * 40}:\n"
         return subprocess.CompletedProcess(args, 0, records.encode(), b"")
     if args[0] == "gpgv":
+        assert Path(args[args.index("--keyring") + 1]).read_bytes() == b"index-key"
+        if failure == "index_signature":
+            return subprocess.CompletedProcess(args, 1, b"", b"invalid signature")
         signer = "0" * 40 if failure == "wrong_key" else m["trust_fingerprint"]
         if failure == "subkey_signer":
             return subprocess.CompletedProcess(args, 0, b"", f"[GNUPG:] VALIDSIG {'a' * 40} 2026 0 0 0 0 0 0 {signer}\n".encode())
@@ -310,7 +312,7 @@ def test_iso_accepts_real_shape_snow_bootc_catalog(qa, tmp_path, monkeypatch, re
     catalog = [dict(item) for item in REAL_SHAPE_CATALOG]
     catalog[0]["ref"] = ref
     monkeypatch.setattr(qa.subprocess, "run", lambda args, **kw: fake_inspector(args, manifest(), None, catalog_data=catalog, **kw))
-    assert qa.inspect_iso(image, tmp_path, manifest(), b"index-key", b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
+    assert qa.inspect_iso(image, tmp_path, manifest(), b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
 
 
 @pytest.mark.parametrize("damage", ["wrong_key", "missing", "duplicate", "ab_only", "wrong_ref", "not_list"])
@@ -332,7 +334,7 @@ def test_iso_rejects_catalog_without_unique_pinned_snow_bootc(qa, tmp_path, monk
         catalog = {"snow": catalog[0]}
     monkeypatch.setattr(qa.subprocess, "run", lambda args, **kw: fake_inspector(args, manifest(), None, catalog_data=catalog, **kw))
     with pytest.raises(qa.GateError, match="^iso_catalog$"):
-        qa.inspect_iso(image, tmp_path, manifest(), b"index-key", b"cosign-key", b"mok-cert")
+        qa.inspect_iso(image, tmp_path, manifest(), b"cosign-key", b"mok-cert")
 
 
 @pytest.mark.parametrize("prefix", ["", "./"])
@@ -347,7 +349,7 @@ def test_iso_extracts_exact_listed_member(qa, tmp_path, monkeypatch, prefix):
         return fake_inspector(args, m, None, member_prefix=prefix, **kwargs)
 
     monkeypatch.setattr(qa.subprocess, "run", inspector)
-    assert qa.inspect_iso(image, tmp_path, m, b"index-key", b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
+    assert qa.inspect_iso(image, tmp_path, m, b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
     assert sum(args == ["cpio", "-it"] for args in calls) == 1
     assert [args[-1] for args in calls if args[:3] == ["cpio", "-i", "--to-stdout"]] == [
         prefix + name for name in EMBEDDED_FILES]
@@ -365,7 +367,7 @@ def test_iso_rejects_both_member_spellings(qa, tmp_path, monkeypatch):
 
     monkeypatch.setattr(qa.subprocess, "run", inspector)
     with pytest.raises(qa.GateError, match="^iso_embedded$"):
-        qa.inspect_iso(image, tmp_path, m, b"index-key", b"cosign-key", b"mok-cert")
+        qa.inspect_iso(image, tmp_path, m, b"cosign-key", b"mok-cert")
     assert not any(args[:3] == ["cpio", "-i", "--to-stdout"] for args in calls)
 
 
@@ -393,10 +395,10 @@ def test_iso_extracts_real_newc_without_dot_prefix(qa, tmp_path, monkeypatch):
         return fake_inspector(args, m, None, **kwargs)
 
     monkeypatch.setattr(qa.subprocess, "run", inspector)
-    assert qa.inspect_iso(image, tmp_path, m, b"index-key", b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
+    assert qa.inspect_iso(image, tmp_path, m, b"cosign-key", b"mok-cert") == hashlib.sha256(EMBEDDED_FILES["usr/bin/firn"]).hexdigest()
 
 
-@pytest.mark.parametrize("failure", ["index", "duplicate_index", "iso", "fingerprint", "wrong_key", "cosign", "labels", "assembly", "capability", "version_tag", "target", "embedded_key", "embedded_mok", "embedded_catalog", "catalog_duplicate", "catalog_nonfinite", "firn_missing"])
+@pytest.mark.parametrize("failure", ["index", "duplicate_index", "iso", "fingerprint", "index_signature", "wrong_key", "cosign", "labels", "assembly", "capability", "version_tag", "target", "embedded_key", "embedded_mok", "embedded_catalog", "catalog_duplicate", "catalog_nonfinite", "firn_missing"])
 def test_preflight_fails_closed_on_untrusted_inspection(qa, tmp_path, monkeypatch, failure):
     m = manifest()
     # The fake byte streams have hand-derived checksums, never the manifest's untrusted hashes.
@@ -416,7 +418,7 @@ def test_preflight_fails_closed_on_untrusted_inspection(qa, tmp_path, monkeypatc
     monkeypatch.setattr(qa.subprocess, "run", inspector)
     reason = {
         "index": "iso_index", "duplicate_index": "iso_index", "iso": "iso_hash",
-        "fingerprint": "key_fingerprint", "wrong_key": "index_signer",
+        "fingerprint": "key_fingerprint", "index_signature": "index_signature", "wrong_key": "index_signer",
         "cosign": "oci_signature", "labels": "oci_version", "assembly": "oci_assembly",
         "capability": "oci_capability", "version_tag": "tag_drift", "target": "tag_drift",
         "embedded_key": "iso_embedded_key", "embedded_mok": "iso_embedded_key",
@@ -518,7 +520,7 @@ def test_iso_archive_allows_four_gib_decompressed_cpio(qa, tmp_path, monkeypatch
 
     monkeypatch.setattr(qa, "inspect_file", inspect_file)
     monkeypatch.setattr(qa.subprocess, "run", lambda args, **kw: fake_inspector(args, m, None, **kw))
-    qa.inspect_iso(image, tmp_path, m, b"index-key", b"cosign-key", b"mok-cert")
+    qa.inspect_iso(image, tmp_path, m, b"cosign-key", b"mok-cert")
     assert archive_limits == [4 * 1024**3]
     assert archive_limits[0] > 1_500_000_000
 
@@ -717,7 +719,7 @@ def test_tag_rejects_forged_or_incomplete_checks_before_registry(qa, tmp_path, m
     assert path.read_bytes() == original
 
 
-def test_success_preflight_and_tag_recheck(qa, tmp_path, monkeypatch):
+def test_preflight_authenticates_iso_without_embedded_index_key_and_rechecks_tag(qa, tmp_path, monkeypatch):
     m = manifest()
     m.update(index_key_sha256=hashlib.sha256(b"index-key").hexdigest(),
              cosign_key_sha256=hashlib.sha256(b"cosign-key").hexdigest(),

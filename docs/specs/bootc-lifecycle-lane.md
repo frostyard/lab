@@ -126,9 +126,11 @@ in private `kept-vm.txt` when writable. A kept VM still holds the LUKS passphras
 `snosi-vm-qa` semaphore after the workflow ends, but continues to consume the
 VM pool. Do not enable this option without arranging cleanup.
 
-Preflight authenticates the ISO and embedded public keys, records Firn provenance
-and its hash, verifies signed OCI images with the pinned cosign key and checks
-version/tag mapping. Each image must carry one of the listed bootc
+Preflight checks the signed index with the pinned Snosi index key and checks
+that the ISO digest matches the index. It checks the embedded cosign public key
+and MOK certificate, records Firn provenance and its hash, verifies signed OCI
+images with the pinned cosign key and checks version/tag mapping. The ISO
+need not carry a copy of the index key. Each image must carry one of the listed bootc
 secure-assembly labels, `bootc-1.16.8-storage-digest-v1`,
 `bootc-1.17.1-storage-digest-v1`, `bootc-1.17.3-storage-digest-v1`,
 `bootc-1.17.4-storage-digest-v1`, or `bootc-1.17.5-storage-digest-v1`. Manual,
