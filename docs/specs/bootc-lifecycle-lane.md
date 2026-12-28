@@ -304,13 +304,12 @@ still there (SDDM: the drop-in's effective `User` is `snowqa` and
 `[Autologin]`; GDM: `[daemon]` has `AutomaticLoginEnable=true` and
 `AutomaticLogin=snowqa`; whitespace around `=` and around a section name is
 allowed), the session (type `wayland`/`x11`, class `user`, state
-`active`/`online`, desktop), the first-run autostart entries it found, which
-known apps have an entry and a binary, which apps ran (`first-setup` in two
-consecutive process polls; `chairlift` only through its own `first-run: window
-presented` journal line, never through a bare `--first-run` process), the
-`login-1` mark-done results and the done markers. The runner keeps `login-N.json` and `first-login.txt`
-evidence and prints one `first_login=<summary>` line in `checks.txt`. Known
-apps today are `first-setup` and `chairlift`. The probe never fails the run
+`active`/`online`, desktop), the first-run autostart entries it found, whether
+ChairLift has an entry and a binary, whether it ran (its own `first-run: window
+presented` journal line, never a bare `--first-run` process), the `login-1`
+mark-done result and the done marker. The runner keeps `login-N.json` and
+`first-login.txt` evidence and prints one `first_login=<summary>` line in
+`checks.txt`. ChairLift is the only recognized app. The probe never fails the run
 because of which app started: a summary that starts with `unproven-` ends
 `BLOCKED` with `first_login_<summary>`
 ([ADR-0003](../adr/0003-unproven-is-distinct-from-failed.md)), and every

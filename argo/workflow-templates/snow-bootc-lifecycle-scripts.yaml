@@ -1832,17 +1832,12 @@ data:
     LOGIN_PHASES = ("login-1", "login-2")
     LOGIN_RECORD_FIELDS = set("phase nonce boot_id booted_digest display_manager autologin session entries apps started mark_done markers waited".split())
     LOGIN_FIELDS = FIELDS | {"first_login_probe"}
-    # The known first-login apps, their autostart entry, their binary, the done
-    # marker each one writes and the command that marks it done as the QA user.
-    LOGIN_APPS = ("first-setup", "chairlift")
-    LOGIN_ENTRIES = {"first-setup": "etc/xdg/autostart/org.frostyard.FirstSetup.autostart.desktop",
-                     "chairlift": "etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop"}
-    LOGIN_BINARIES = {"first-setup": "usr/bin/snow-first-setup",
-                      "chairlift": "usr/bin/chairlift-first-run"}
-    LOGIN_MARKERS = {"first-setup": "/.config/snow-first-setup.done",
-                     "chairlift": "/.config/chairlift/first-run.done"}
-    LOGIN_MARK_DONE = {"first-setup": ["/bin/bash", "/usr/share/org.frostyard.FirstSetup/snow_first_setup/scripts/complete-setup"],
-                       "chairlift": ["/usr/bin/chairlift-first-run", "--mark-done"]}
+    # ChairLift replaced SNOW First Setup (snosi ADR-0031).
+    LOGIN_APPS = ("chairlift",)
+    LOGIN_ENTRIES = {"chairlift": "etc/xdg/autostart/org.frostyard.ChairLift.FirstRun.desktop"}
+    LOGIN_BINARIES = {"chairlift": "usr/bin/chairlift-first-run"}
+    LOGIN_MARKERS = {"chairlift": "/.config/chairlift/first-run.done"}
+    LOGIN_MARK_DONE = {"chairlift": ["/usr/bin/chairlift-first-run", "--mark-done"]}
     LOGIN_AUTOSTART_DIRS = ("etc/xdg/autostart", "usr/etc/xdg/autostart", "usr/share/gnome/autostart")
     # An active key of this set in /etc/sddm.conf [Autologin] wins over the drop-in.
     LOGIN_SDDM_AUTOLOGIN_KEYS = ("User", "Session", "Relogin")
@@ -2882,8 +2877,6 @@ data:
                 sorted(set(once["started"]) | set(second["started"])))
         if not once["started"]:
             return "none"
-        if len(once["started"]) > 1:
-            return "both-once"
         app = once["started"][0]
         done = [item for item in once["mark_done"] if item["app"] == app]
         if not done or done[0]["rc"] != 0 or once["markers"][app] is not True:
@@ -3995,52 +3988,6 @@ data:
             time.sleep(LOGIN_POLL)
 
 
-    def login_processes(uid):
-        """Every running process of one real uid: pid -> argument parts."""
-        found = {}
-        entries = []
-        try:
-            for entry in (LOGIN_ROOT / "proc").iterdir():
-                # Bounded: a process table larger than this is not read at all.
-                require(len(entries) < 65536, "login_processes")
-                entries.append(entry)
-        except OSError:
-            return found
-        for entry in entries:
-            if not entry.name.isdigit():
-                continue
-            status = login_read(entry / "status")
-            if status is None:
-                continue
-            real = None
-            for line in status.splitlines():
-                if line.startswith(b"Uid:"):
-                    fields = line.split()
-                    if len(fields) > 1 and fields[1].isdigit():
-                        real = int(fields[1])
-                    break
-            if real != uid:
-                continue
-            raw = login_read(entry / "cmdline")
-            if raw is None:
-                continue
-            found[entry.name] = [part.decode("utf-8", "replace") for part in raw.split(b"\0") if part]
-        return found
-
-
-    def login_app_names(argv):
-        """The first-setup process evidence one argument list carries.
-
-        chairlift is never counted from a process: only its own journal line is
-        evidence that it presented a window (see login_observe).
-        """
-        names = set()
-        base = [os.path.basename(part) for part in argv]
-        if "snow-first-setup" in base:
-            names.add("first-setup")
-        return names
-
-
     def login_presented(uid):
         """True when this boot's user journal shows a chairlift first-run window."""
         rc, out = login_run(["journalctl", "-b", "-q", "--no-pager", "-o", "cat",
@@ -4049,25 +3996,11 @@ data:
 
 
     def login_observe(uid, app_wait):
-        """Which known apps ran during the full window, and how long it watched."""
+        """Wait the full window, then read the QA user's journal once."""
         start = time.monotonic()
-        end = start + app_wait
-        started, previous = set(), set()
-        while True:
-            current = {(pid, app) for pid, argv in login_processes(uid).items()
-                       for app in login_app_names(argv)}
-            # A first-run gate that starts and exits at once must not count as a
-            # started app: the same pid has to show it in two consecutive polls.
-            started.update({app for _, app in current & previous})
-            previous = current
-            # Both login boots watch the whole window: a second app can start
-            # long after the first, and mark-done runs only after the window.
-            if time.monotonic() >= end:
-                break
-            time.sleep(LOGIN_POLL)
-        if login_presented(uid):
-            started.add("chairlift")
-        return sorted(started), int(time.monotonic() - start)
+        time.sleep(app_wait)
+        started = ["chairlift"] if login_presented(uid) else []
+        return started, int(time.monotonic() - start)
 
 
     def login_mark_done(app, uid, home):
@@ -4103,7 +4036,7 @@ data:
         display_manager = login_display_manager()
         account = login_account()
         # The account's own home: an unusable one is no account home, and then no
-        # user folder is scanned and both markers are false.
+        # user folder is scanned and the done marker is false.
         home = login_home(account)
         session, started, waited, mark_done = None, [], 0, []
         if display_manager is not None and account is not None:
