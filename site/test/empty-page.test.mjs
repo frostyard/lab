@@ -49,13 +49,13 @@ test('empty snapshot builds a roster with zero runs but no recent table', () => 
 test('historical QA uses the first retained actual outcome for each lane', () => {
   const generated = '2026-09-24T23:30:17Z';
   const run = (product, id, qaOutcome) => ({
-    name: `image-poll-${product}-latest-${id}`, phase: 'Succeeded', finished: generated, qaOutcome,
+    name: `image-poll-${product}-latest-${id}`, laneKey: `image-poll-${product}-latest`, phase: 'Succeeded', finished: generated, qaOutcome,
   });
   const html = buildSnapshot({
     generated,
     runs: [
       run('snow', 4, 'carried'),
-      run('snow', 3),
+      run('snow', 3, 'unknown'),
       run('snow', 2, 'failed'),
       run('snow', 1, 'passed'),
       run('floe', 1, 'passed'),
@@ -70,4 +70,20 @@ test('historical QA uses the first retained actual outcome for each lane', () =>
     assert.ok(card, `${product} roster card missing`);
     assert.ok(card.includes(`Last actual QA in retained runs: ${expected}`), `${product}: expected ${expected}`);
   }
+});
+
+test('recent runs do not fill missing rollups or infer a pass from result text', () => {
+  const generated = '2026-09-24T23:30:17Z';
+  const run = {
+    name: 'image-poll-snow-latest-1', laneKey: 'image-poll-snow-latest',
+    phase: 'Succeeded', started: generated, qaOutcome: 'unknown', result: '14 passed',
+  };
+  const html = buildSnapshot({ generated, lanes: [], runs: [run] });
+  const snow = [...html.matchAll(/<article class="card [^"]+"[^>]*>[\s\S]*?<\/article>/g)]
+    .find(([card]) => card.includes('snow · Registry digest poll'))?.[0];
+  assert.ok(snow);
+  assert.match(snow, /no poll record/);
+  assert.match(snow, /0 runs retained/);
+  assert.match(html, /<span class="badge unknown"[^>]*>unknown<\/span>/);
+  assert.match(html, /<td class="result-cell"[^>]*>14 passed<\/td>/);
 });
