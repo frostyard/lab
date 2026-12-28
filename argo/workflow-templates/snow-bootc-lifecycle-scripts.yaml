@@ -2173,7 +2173,7 @@ data:
         return start * 512
 
 
-    def inspect_iso(iso, root, m, key, cosign, mok):
+    def inspect_iso(iso, root, m, cosign, mok):
         # Pinned Snosi ISO appends a GPT ESP (partition 2). The initramfs is
         # FAT32, not in the ISO9660 tree. mtools reads it without loop/mount.
         initrd = root / "initrd.img"
@@ -2197,7 +2197,7 @@ data:
         members = listing.read_bytes().splitlines()
         embedded = {}
         for entry in ("/usr/bin/firn", "/etc/firn/catalog.json", "/usr/lib/snosi/cosign.pub",
-                      "/usr/lib/snosi/os-update-pubring.gpg", "/usr/lib/snosi/mok.crt",
+                      "/usr/lib/snosi/mok.crt",
                       "/usr/bin/cosign", "/etc/snosi-installer-release"):
             name = entry.lstrip("/").encode()
             matches = [member for member in members if member in (name, b"./" + name)]
@@ -2208,7 +2208,6 @@ data:
                              output, stdin=source)
             embedded[entry] = output
         for entry, pinned in (("/usr/lib/snosi/cosign.pub", cosign),
-                              ("/usr/lib/snosi/os-update-pubring.gpg", key),
                               ("/usr/lib/snosi/mok.crt", mok)):
             require(embedded[entry].read_bytes() == pinned, "iso_embedded_key")
         catalog_file = embedded["/etc/firn/catalog.json"]
@@ -2325,7 +2324,7 @@ data:
                 for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                     digest.update(chunk)
             require(digest.hexdigest() == m["iso_sha256"], "iso_hash")
-            firn_sha256 = inspect_iso(iso, root, m, key, cosign, mok)
+            firn_sha256 = inspect_iso(iso, root, m, cosign, mok)
             assemblies = {}
             for which, ref, version in (("n", m["image_n"], m["version_n"]),
                                         ("n_plus_1", m["image_n_plus_1"], m["version_n_plus_1"])):

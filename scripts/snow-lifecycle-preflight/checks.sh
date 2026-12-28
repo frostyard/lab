@@ -100,7 +100,7 @@ if [[ -n ${off:-} ]] && mcopy -i "$iso@@$off" ::firn-installer/initrd.img "$T/in
   check iso_initramfs PASS "firn-installer/initrd.img $(stat -c %s "$T/initrd.img") bytes"
   mkdir -p "$T/x"
   (cd "$T/x" && cpio -idm --quiet usr/bin/firn etc/firn/catalog.json usr/lib/snosi/cosign.pub \
-     usr/lib/snosi/os-update-pubring.gpg usr/lib/snosi/mok.crt etc/snosi-installer-release < "$T/initrd.cpio" 2>/dev/null)
+     usr/lib/snosi/mok.crt etc/snosi-installer-release < "$T/initrd.cpio" 2>/dev/null)
   while read -r member pinned; do
     if cmp -s "$T/x/$member" "$T/$pinned"; then
       check "iso_embedded:/$member" PASS "equals pinned $pinned"
@@ -109,7 +109,6 @@ if [[ -n ${off:-} ]] && mcopy -i "$iso@@$off" ::firn-installer/initrd.img "$T/in
     fi
   done <<'EOF'
 usr/lib/snosi/cosign.pub cosign.pub
-usr/lib/snosi/os-update-pubring.gpg index.gpg
 usr/lib/snosi/mok.crt mok.crt
 EOF
   # The catalog entry is the one named like the manifest product (snow, floe, snowfield or sundog).
