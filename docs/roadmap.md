@@ -1169,10 +1169,10 @@ F (native SB) runs in parallel throughout.
    [ADR-0017](adr/0017-problems-probe-is-a-report-only-lane-mode.md),
    [ADR-0018](adr/0018-report-probe-is-a-report-only-lane-mode.md)); making
    any of them a gate is a new ADR. Open for each:
-   - First-login: no run on a chairlift first-run image is recorded. Dev runs
-     there should show `chairlift-once` on Snow and Snowfield, plus the upgrade
-     case from a first-setup image whose done marker exists; the plan was to
-     gate after 3 green main runs.
+   - First-login: no run on a ChairLift first-run image is recorded. Dev runs
+     should check for `chairlift-once` on Snow and Snowfield. The old First
+     Setup upgrade case is no longer part of the plan: the probe recognizes
+     only ChairLift and does not stage N+1.
    - Problems: the promotion bar of 3 `problems=ok` runs on each product and
      path is met for `fresh` only (1 `update` run per product). Whether the
      collector should report the known fs-verity defect

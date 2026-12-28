@@ -137,11 +137,15 @@ Preflight records the observed label for N
 and N+1, so an N to N+1 run may cross a bootc version. The disposable
 installer VM then checks the Firn hash and narrow Firn v2 recipe validation
 before install (validator only, not full installed compatibility). Installed
-guest checks enforce the shipped signature policy (reject by default; every
-registry repository sigstore-signed with the pinned key, the manifest
-product's repository exactly so) and
-signed pulls; read-only
-`skopeo inspect` tag resolution alone is **not** signature verification. Both
+guest checks enforce the strict update policy: reject by default, with exactly
+`ghcr.io/frostyard/floe`, `ghcr.io/frostyard/snow`, `ghcr.io/frostyard/snowfield`
+and `ghcr.io/frostyard/sundog` as registry scopes, each requiring a sigstore
+signature with the pinned key and matching repository identity. Any missing
+or extra scope, including `ghcr.io/frostyard/cayo`, triggers the guest error
+`policy`. The guest pulls with this strict policy; read-only `skopeo inspect`
+tag resolution alone is **not** signature verification. See
+[quality.md](../quality.md#manual-snow-bootc-lifecycle-evidence) for how each
+mode reports or skips the guest policy check. Both
 immutable version tags are checked once in preflight; the
 target tag (mutable or the immutable N+1 tag) is rechecked before install and each phase, and
 after stage, N+1 boot and rollback. The lane attempts a secure UEFI
