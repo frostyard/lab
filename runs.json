@@ -1,5 +1,5 @@
 {
-  "generated": "2026-12-28T21:00:19Z",
+  "generated": "2026-12-28T21:30:18Z",
   "lanes": [
     {
       "laneKey": "orphan-pod-gc",
@@ -33,9 +33,9 @@
       "label": "publish",
       "kind": "other",
       "latest": {
-        "name": "publish-results-1798491600",
+        "name": "publish-results-1798493400",
         "phase": "Running",
-        "started": "2026-12-28T21:00:00Z",
+        "started": "2026-12-28T21:30:00Z",
         "finished": null,
         "durationSeconds": null,
         "template": "publish",
@@ -54,30 +54,64 @@
       "qaRun": null
     },
     {
+      "laneKey": "image-poll-floe-latest",
+      "template": "image-poller",
+      "label": "Registry digest poll",
+      "kind": "poll",
+      "latest": {
+        "name": "image-poll-floe-latest-1798492800",
+        "phase": "Succeeded",
+        "started": "2026-12-28T21:20:00Z",
+        "finished": "2026-12-28T21:21:32Z",
+        "durationSeconds": 92,
+        "template": "image-poller",
+        "laneKey": "image-poll-floe-latest",
+        "qaOutcome": "passed",
+        "kind": "poll",
+        "label": "Registry digest poll",
+        "trigger": "scheduled",
+        "result": "15 passed, 12 skipped",
+        "digest": "sha256:4f031d375848f3a8170e507b7e0fb25dc4f1e9d0426cae3c3e996d3e1518b7ef",
+        "checks": [],
+        "fsverity": []
+      },
+      "runs": 4,
+      "everGreen": true,
+      "qaRun": {
+        "name": "image-poll-floe-latest-1798492800",
+        "finished": "2026-12-28T21:21:32Z",
+        "result": "15 passed, 12 skipped"
+      }
+    },
+    {
       "laneKey": "image-poll-snow-latest",
       "template": "image-poller",
       "label": "Registry digest poll",
       "kind": "poll",
       "latest": {
         "name": "image-poll-snow-latest-1798491600",
-        "phase": "Running",
+        "phase": "Succeeded",
         "started": "2026-12-28T21:00:00Z",
-        "finished": null,
-        "durationSeconds": null,
+        "finished": "2026-12-28T21:02:11Z",
+        "durationSeconds": 131,
         "template": "image-poller",
         "laneKey": "image-poll-snow-latest",
-        "qaOutcome": "unknown",
+        "qaOutcome": "passed",
         "kind": "poll",
         "label": "Registry digest poll",
         "trigger": "scheduled",
-        "result": null,
-        "digest": null,
+        "result": "22 passed, 5 skipped",
+        "digest": "sha256:3619bb72d71a37972d1751eb350a2b618a42edf88c753a5cfb3ea43a70539271",
         "checks": [],
         "fsverity": []
       },
-      "runs": 4,
+      "runs": 3,
       "everGreen": true,
-      "qaRun": null
+      "qaRun": {
+        "name": "image-poll-snow-latest-1798491600",
+        "finished": "2026-12-28T21:02:11Z",
+        "result": "22 passed, 5 skipped"
+      }
     },
     {
       "laneKey": "image-poll-sundog-forky",
@@ -242,50 +276,20 @@
         "finished": "2026-12-28T18:41:43Z",
         "result": "22 passed, 5 skipped"
       }
-    },
-    {
-      "laneKey": "image-poll-floe-latest",
-      "template": "image-poller",
-      "label": "Registry digest poll",
-      "kind": "poll",
-      "latest": {
-        "name": "image-poll-floe-latest-1798482000",
-        "phase": "Succeeded",
-        "started": "2026-12-28T18:20:00Z",
-        "finished": "2026-12-28T18:21:32Z",
-        "durationSeconds": 92,
-        "template": "image-poller",
-        "laneKey": "image-poll-floe-latest",
-        "qaOutcome": "passed",
-        "kind": "poll",
-        "label": "Registry digest poll",
-        "trigger": "scheduled",
-        "result": "15 passed, 12 skipped",
-        "digest": "sha256:757145b0484886b922b21819ba94f43d7215c2415643ebbbdf612fbecf5b42df",
-        "checks": [],
-        "fsverity": []
-      },
-      "runs": 4,
-      "everGreen": true,
-      "qaRun": {
-        "name": "image-poll-floe-latest-1798482000",
-        "finished": "2026-12-28T18:21:32Z",
-        "result": "15 passed, 12 skipped"
-      }
     }
   ],
   "runs": [
     {
-      "name": "image-poll-snow-latest-1798491600",
+      "name": "publish-results-1798493400",
       "phase": "Running",
-      "started": "2026-12-28T21:00:00Z",
+      "started": "2026-12-28T21:30:00Z",
       "finished": null,
       "durationSeconds": null,
-      "template": "image-poller",
-      "laneKey": "image-poll-snow-latest",
+      "template": "publish",
+      "laneKey": "publish",
       "qaOutcome": "unknown",
-      "kind": "poll",
-      "label": "Registry digest poll",
+      "kind": "other",
+      "label": "publish",
       "trigger": "scheduled",
       "result": null,
       "digest": null,
@@ -293,11 +297,45 @@
       "fsverity": []
     },
     {
-      "name": "publish-results-1798491600",
-      "phase": "Running",
+      "name": "image-poll-floe-latest-1798492800",
+      "phase": "Succeeded",
+      "started": "2026-12-28T21:20:00Z",
+      "finished": "2026-12-28T21:21:32Z",
+      "durationSeconds": 92,
+      "template": "image-poller",
+      "laneKey": "image-poll-floe-latest",
+      "qaOutcome": "passed",
+      "kind": "poll",
+      "label": "Registry digest poll",
+      "trigger": "scheduled",
+      "result": "15 passed, 12 skipped",
+      "digest": "sha256:4f031d375848f3a8170e507b7e0fb25dc4f1e9d0426cae3c3e996d3e1518b7ef",
+      "checks": [],
+      "fsverity": []
+    },
+    {
+      "name": "image-poll-snow-latest-1798491600",
+      "phase": "Succeeded",
       "started": "2026-12-28T21:00:00Z",
-      "finished": null,
-      "durationSeconds": null,
+      "finished": "2026-12-28T21:02:11Z",
+      "durationSeconds": 131,
+      "template": "image-poller",
+      "laneKey": "image-poll-snow-latest",
+      "qaOutcome": "passed",
+      "kind": "poll",
+      "label": "Registry digest poll",
+      "trigger": "scheduled",
+      "result": "22 passed, 5 skipped",
+      "digest": "sha256:3619bb72d71a37972d1751eb350a2b618a42edf88c753a5cfb3ea43a70539271",
+      "checks": [],
+      "fsverity": []
+    },
+    {
+      "name": "publish-results-1798491600",
+      "phase": "Succeeded",
+      "started": "2026-12-28T21:00:00Z",
+      "finished": "2026-12-28T21:00:32Z",
+      "durationSeconds": 32,
       "template": "publish",
       "laneKey": "publish",
       "qaOutcome": "unknown",
@@ -374,23 +412,6 @@
       "trigger": "scheduled",
       "result": null,
       "digest": "sha256:23d29336807030ef204f55d00f0bb3740de39a3db4a89810ebfb65c1abeaf229",
-      "checks": [],
-      "fsverity": []
-    },
-    {
-      "name": "publish-results-1798486200",
-      "phase": "Succeeded",
-      "started": "2026-12-28T19:30:00Z",
-      "finished": "2026-12-28T19:30:32Z",
-      "durationSeconds": 32,
-      "template": "publish",
-      "laneKey": "publish",
-      "qaOutcome": "unknown",
-      "kind": "other",
-      "label": "publish",
-      "trigger": "scheduled",
-      "result": null,
-      "digest": null,
       "checks": [],
       "fsverity": []
     },
@@ -752,23 +773,6 @@
       "fsverity": []
     },
     {
-      "name": "image-poll-floe-latest-1798460400",
-      "phase": "Succeeded",
-      "started": "2026-12-28T12:20:00Z",
-      "finished": "2026-12-28T12:22:06Z",
-      "durationSeconds": 126,
-      "template": "image-poller",
-      "laneKey": "image-poll-floe-latest",
-      "qaOutcome": "passed",
-      "kind": "poll",
-      "label": "Registry digest poll",
-      "trigger": "scheduled",
-      "result": "15 passed, 12 skipped",
-      "digest": "sha256:6a219f1d0142433d50e66431d47e42350a401faf8f1f1644feab17ba3b814489",
-      "checks": [],
-      "fsverity": []
-    },
-    {
       "name": "orphan-pod-gc-1798460220",
       "phase": "Succeeded",
       "started": "2026-12-28T12:17:00Z",
@@ -782,23 +786,6 @@
       "trigger": "scheduled",
       "result": null,
       "digest": null,
-      "checks": [],
-      "fsverity": []
-    },
-    {
-      "name": "image-poll-snow-latest-1798459200",
-      "phase": "Succeeded",
-      "started": "2026-12-28T12:00:00Z",
-      "finished": "2026-12-28T12:01:40Z",
-      "durationSeconds": 100,
-      "template": "image-poller",
-      "laneKey": "image-poll-snow-latest",
-      "qaOutcome": "passed",
-      "kind": "poll",
-      "label": "Registry digest poll",
-      "trigger": "scheduled",
-      "result": "22 passed, 5 skipped",
-      "digest": "sha256:21c364a08f073342bc3128713215263381c950dbea18bd3ae59206c211ad8295",
       "checks": [],
       "fsverity": []
     },
@@ -855,6 +842,19 @@
     }
   ],
   "snowUpgrades": [
+    {
+      "fromDigest": "sha256:a914f31e81fc2c6a45833b919edb6caa0d43d5ef03a6291d66f053c6456625dd",
+      "toDigest": "sha256:3619bb72d71a37972d1751eb350a2b618a42edf88c753a5cfb3ea43a70539271",
+      "workflow": "sup-19b758d4018f47ac988098d42f36a436",
+      "observed": "2026-12-28T21:00:05Z",
+      "started": "2026-12-28T21:05:23Z",
+      "finished": "2026-12-28T21:18:58Z",
+      "queueSeconds": 318,
+      "runSeconds": 815,
+      "answer": "PASS",
+      "step": null,
+      "reason": null
+    },
     {
       "fromDigest": "sha256:21c364a08f073342bc3128713215263381c950dbea18bd3ae59206c211ad8295",
       "toDigest": "sha256:a914f31e81fc2c6a45833b919edb6caa0d43d5ef03a6291d66f053c6456625dd",
