@@ -186,6 +186,8 @@ so a stalled ttyS0 costs one boot rather than the phase window. See
 [private evidence and verdict limits](../quality.md#manual-snow-bootc-lifecycle-evidence)
 before treating any result as evidence.
 
+### Optional probes
+
 The optional manifest key `sysext_probe` replaces the five-boot plan with a
 three-boot probe of the installed N image: `installed-n` (the full attestation
 and fs-verity record), `sysext-enable` and `sysext-reboot`. It is an object
@@ -197,7 +199,11 @@ and `path` (a file below `/etc`, no `..` part). With this key the rule
 `version_n < version_n_plus_1` becomes `version_distinct`, because the lane
 never stages N+1; N+1 is only the current target of the controlled tag.
 For a new Snow run, use extensions present in the catalog for the selected
-image. For example, this `sysext_probe` block checks retained Incus and Nix
+image (both images for a suite switch). Argo takes this block from the
+operator-supplied manifest; it does not replace obsolete feature names, and
+`updex features enable` fails for features absent from that image. Do not
+reuse a manifest from the historical server add-on runs for current images.
+For example, this `sysext_probe` block checks retained Incus and Nix
 units without asking for a one-time first-start file:
 
 ```json
