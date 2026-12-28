@@ -1156,12 +1156,14 @@ F (native SB) runs in parallel throughout.
    (`installed-n`, `stage`, `rollback`) and the problems probe's update path
    (`installed-n`, `stage`) use the same phases and the same updater.
    Source: [2026-10-26 Snow bootc lifecycle run plan](https://github.com/frostyard/lab/blob/cc3e68a4d51b346f05182ab565aa43a0e8ed34af/docs/plans/2026-10-26-snow-bootc-lifecycle-run.md).
-6. **Suite sysexts in the live enable path.** The sysext probe of `maild` and
-   `notesd` left 3 product findings for the enable boot: `maild --lodge`
-   without the `lodge` feature, `frostnotes-lodge.socket` failing to listen,
-   and whether a live enable resets the units' start limit. They are tracked in
-   [snosi#1245](https://github.com/frostyard/snosi/issues/1245); rerun the
-   sysext probe when it is fixed.
+6. **Historical server sysext enable findings.** The 2026-10-28 `maild`
+   and `notesd` probe found missing Lodge prerequisites, a socket that could
+   not listen, and an open question about resetting the live-enable start
+   limit ([snosi#1245](https://github.com/frostyard/snosi/issues/1245)). Keep
+   the run as evidence for those images, not as a plan for current images.
+   For current enable and suite-switch runs, use the [Incus/Nix probe
+   example](specs/bootc-lifecycle-lane.md#optional-probes) and verify those features
+   are offered by the selected images before submitting the manifest.
    Source: [2026-10-28 sysext probe run plan](https://github.com/frostyard/lab/blob/cc3e68a4d51b346f05182ab565aa43a0e8ed34af/docs/plans/2026-10-28-snow-sysext-probe-run.md#open-questions).
 7. **Promoting the report-only probes to gates.** The first-login, problems
    and report probes stay report-only
