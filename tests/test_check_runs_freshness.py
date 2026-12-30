@@ -130,12 +130,12 @@ def test_upgrade_alert_survives_a_newer_pass_and_expires(tmp_path, capsys):
 @pytest.mark.parametrize("rows", [
     [upgrade("PASS", 2)],
     [upgrade("NO ANSWER", 2)],
-    [upgrade("FAIL", 25)],
+    [upgrade("FAIL", 25), upgrade("PASS", 2)],
     [upgrade("FAIL", -1)],
     [dict(upgrade("FAIL", 2), reason="unexpected\nlog line")],
     None,
-], ids=["pass", "no-answer", "expired", "future", "invalid-failure", "legacy-feed"])
-def test_upgrade_alert_ignores_everything_but_recent_valid_failures(tmp_path, capsys, rows):
+], ids=["pass", "no-answer", "expired-then-pass", "future", "invalid-failure", "legacy-feed"])
+def test_upgrade_alert_stays_green_without_an_unresolved_or_recent_failure(tmp_path, capsys, rows):
     data = {"snowUpgrades": rows} if rows is not None else {}
     assert freshness.main([str(write(tmp_path, data)), "--snow-upgrade-alerts"], now=NOW) == 0
     assert capsys.readouterr().err == ""

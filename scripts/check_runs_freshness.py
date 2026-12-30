@@ -84,18 +84,23 @@ def check(path: Path, max_age: timedelta, now: datetime) -> tuple[bool, str]:
 
 
 def alert_upgrades(path: Path, now: datetime) -> int:
-    """Report a recent Snow upgrade failure, even if a later upgrade passed."""
+    """Alert if the latest conclusive verdict is FAIL or a recent FAIL was followed by PASS."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    cutoff = now - SNOW_UPGRADE_ALERT_WINDOW
+    latest_pass = None
     failures = []
     for row in data.get("snowUpgrades", []):
-        if not isinstance(row, dict) or row.get("answer") != "FAIL":
+        if not isinstance(row, dict) or row.get("answer") not in ("PASS", "FAIL"):
             continue
         finished = parse_time(row.get("finished"))
-        old, new, step, reason = (row.get(field) for field in ("fromDigest", "toDigest", "step", "reason"))
-        if (finished is None or not cutoff <= finished <= now or old == new
+        old, new = row.get("fromDigest"), row.get("toDigest")
+        if (finished is None or finished > now or old == new
                 or not all(isinstance(i, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in (old, new))):
             continue
+        if row["answer"] == "PASS":
+            if latest_pass is None or finished > latest_pass:
+                latest_pass = finished
+            continue
+        step, reason = row.get("step"), row.get("reason")
         if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", step):
             continue
         if reason != "the update did not finish" and (
@@ -106,6 +111,9 @@ def alert_upgrades(path: Path, now: datetime) -> int:
     if not failures:
         return 0
     finished, old, new, step, reason = max(failures, key=lambda failure: failure[0])
+    # Only a strictly newer pass can clear a failure, and not within the window.
+    if latest_pass is not None and latest_pass > finished and now - finished > SNOW_UPGRADE_ALERT_WINDOW:
+        return 0
     print(f"Snow upgrade FAIL at {step}: {reason} ({old} → {new}; finished {finished.isoformat()})",
           file=sys.stderr)
     return 1
