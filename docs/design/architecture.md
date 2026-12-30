@@ -188,7 +188,8 @@ lab/
 │   ├── image-polling-digests.yaml    digest state (values owned by cluster)
 │   ├── image-poll-*.yaml             one CronWorkflow per lane (8: 4 `latest`, 4 `forky`)
 │   ├── namespaces.yaml
-│   └── orphan-pod-gc.yaml
+│   ├── orphan-pod-gc.yaml
+│   └── failed-pod-cleanup.yaml     # Kubernetes CronJob; archive logs, then reap failed pods
 │
 ├── docs/                         # see docs/README.md for the full index
 │   ├── adr/                      # repo-local decision records
@@ -209,6 +210,9 @@ lab/
   bounded, retained workflow summaries to `runs.json`, not per-step Behave or
   full VM console artifacts. Diagnose a failure using the original workflow
   and logs while retained; a missing/expired workflow is not a passed run.
+  The failed-pod cleanup job keeps the available logs on the lab host before
+  deleting an eligible failed pod ([ADR-0025](../adr/0025-keep-failed-pod-logs-on-the-lab-host.md)).
+  The collector still reads Workflow records only.
 - **No artifact storage.** Argo needs a configured artifact repository to save
   output artifacts, and the lab has no object store. A VM lane's full serial
   console therefore goes to the workflow log rather than an artifact — 400

@@ -38,6 +38,7 @@ Docs are split by the question they answer
 - [0022 — The `:forky` stream polls join the product roster](adr/0022-forky-stream-polls-join-the-product-roster.md) (amends the roster of 0011)
 - [0023 — Require scenario evidence for container QA](adr/0023-require-scenario-evidence-for-container-qa.md) (adds an enforcement site to 0010 and amends the outcome rules of 0011)
 - [0024 — Check Snow upgrades after observing latest](adr/0024-check-snow-upgrades-after-observing-latest.md)
+- [0025 — Keep failed pod logs on the lab host](adr/0025-keep-failed-pod-logs-on-the-lab-host.md)
 
 Org-wide decisions binding this repo: [org-adrs.md](org-adrs.md).
 

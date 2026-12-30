@@ -1,0 +1,343 @@
+# A native CronJob so maintenance does not add workflow records to the dashboard.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: failed-pod-cleanup
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: failed-pod-cleanup
+  namespace: argo
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [workflows]
+    verbs: [get]
+  - apiGroups: ['']
+    resources: [pods]
+    verbs: [list, delete]
+  - apiGroups: ['']
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: failed-pod-cleanup
+  namespace: argo
+subjects:
+  - kind: ServiceAccount
+    name: failed-pod-cleanup
+    namespace: argo
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: failed-pod-cleanup
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: failed-pod-cleanup
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: lab
+  annotations:
+    argocd.argoproj.io/sync-wave: '-1'
+data:
+  cleanup.py: |
+    import fcntl
+    import http.client
+    import json
+    import os
+    import re
+    import shutil
+    import ssl
+    import sys
+    import zipfile
+    from contextlib import contextmanager
+    from datetime import datetime, timedelta, timezone
+    from pathlib import Path
+    from urllib.parse import urlencode
+
+    SERVICE_ACCOUNT = Path('/var/run/secrets/kubernetes.io/serviceaccount')
+    ARCHIVES = Path('/archives')
+    PODS = '/api/v1/namespaces/argo/pods'
+    WORKFLOWS = '/apis/argoproj.io/v1alpha1/namespaces/argo/workflows'
+    WORKFLOW_LABEL = 'workflows.argoproj.io/workflow'
+    STATUSES = ('initContainerStatuses', 'containerStatuses', 'ephemeralContainerStatuses')
+    SAFE_NAME = re.compile(r'[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?')
+    UID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
+
+
+    class APIError(Exception):
+        def __init__(self, status, missing_workflow=None):
+            self.status = status
+            self.missing_workflow = missing_workflow
+            super().__init__(f'Kubernetes API returned HTTP {status}')
+
+
+    class Kubernetes:
+        def __init__(self):
+            self.context = ssl.create_default_context(cafile=SERVICE_ACCOUNT / 'ca.crt')
+            self.token = (SERVICE_ACCOUNT / 'token').read_text().strip()
+
+        @contextmanager
+        def request(self, path, method='GET', body=None):
+            conn = http.client.HTTPSConnection('kubernetes.default.svc', timeout=30, context=self.context)
+            try:
+                headers = {'Authorization': f'Bearer {self.token}', 'Content-Type': 'application/json'}
+                conn.request(method, path, body=body, headers=headers)
+                with conn.getresponse() as response:
+                    if not 200 <= response.status < 300:
+                        missing = None
+                        if response.status == 404 and path.startswith(WORKFLOWS + '/'):
+                            # An unavailable resource endpoint can also return 404.
+                            # Only an object-specific NotFound confirms expiry.
+                            error = json.loads(response.read(64 * 1024))
+                            details = error.get('details') or {}
+                            if (error.get('reason') == 'NotFound' and details.get('kind') == 'workflows'
+                                    and details.get('group') == 'argoproj.io'):
+                                missing = details.get('name')
+                        raise APIError(response.status, missing)
+                    yield response
+            finally:
+                conn.close()
+
+        def get_json(self, path):
+            with self.request(path) as response:
+                return json.load(response)
+
+
+    def workflow(api, name):
+        try:
+            return api.get_json(f'{WORKFLOWS}/{name}')
+        except APIError as error:
+            if error.status == 404 and error.missing_workflow == name:
+                return None
+            raise
+
+
+    def failed_pods(api):
+        query = {'labelSelector': WORKFLOW_LABEL, 'fieldSelector': 'status.phase=Failed', 'limit': 100}
+        while True:
+            page = api.get_json(f'{PODS}?{urlencode(query)}')
+            yield from page['items']
+            token = page['metadata'].get('continue')
+            if not token:
+                break
+            query['continue'] = token
+
+
+    def old(timestamp, cutoff):
+        return bool(timestamp) and datetime.fromisoformat(timestamp) <= cutoff
+
+
+    def eligible_workflow(wf, uid, cutoff):
+        if not wf or wf['metadata']['uid'] != uid or wf['metadata'].get('deletionTimestamp'):
+            return False
+        status = wf.get('status', {})
+        return (
+            status.get('phase') in ('Failed', 'Error')
+            and not wf['spec'].get('suspend')
+            and not any(node.get('type') == 'Suspend' and node.get('phase') == 'Running'
+                        for node in status.get('nodes', {}).values())
+            and old(status.get('finishedAt'), cutoff)
+        )
+
+
+    @contextmanager
+    def open_directory(path):
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            yield fd
+        finally:
+            os.close(fd)
+
+
+    def sync_directory(path):
+        with open_directory(path) as fd:
+            os.fsync(fd)
+
+
+    def ensure_directory(path):
+        path.mkdir(mode=0o700, exist_ok=True)
+        if path.is_symlink() or not path.is_dir():
+            raise OSError('unexpected archive path')
+        sync_directory(path.parent)
+
+
+    def check_space(root):
+        space = shutil.disk_usage(root)
+        if space.free < max(space.total // 10, 1024**3):
+            raise OSError('archive filesystem below free-space reserve')
+
+
+    def save_logs(api, root, wf_name, wf_uid, pod, containers):
+        name_dir = root / wf_name
+        directory = name_dir / wf_uid
+        ensure_directory(name_dir)
+        ensure_directory(directory)
+        pending = directory / '.pending'
+        pending.unlink(missing_ok=True)  # possible leftover from an interrupted sweep
+        try:
+            with pending.open('xb') as output:
+                with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                    for container in containers:
+                        name = container['name']
+                        if not SAFE_NAME.fullmatch(name):
+                            raise ValueError('invalid container name')
+                        versions = (False, True) if container.get('restartCount', 0) else (False,)
+                        for previous in versions:
+                            check_space(root)
+                            query = urlencode({'container': name, 'timestamps': 'true',
+                                               'previous': str(previous).lower()})
+                            entry = f'{pod["name"]}/{name}{".previous" if previous else ""}.log'
+                            with (api.request(f'{PODS}/{pod["name"]}/log?{query}') as log,
+                                  archive.open(entry, 'w', force_zip64=True) as dest):
+                                while chunk := log.read(64 * 1024):
+                                    check_space(root)
+                                    dest.write(chunk)
+                                # http.client bounded reads can return EOF before Content-Length.
+                                if log.length:
+                                    raise OSError('truncated log response')
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(pending, directory / f'{pod["uid"]}.zip')
+            sync_directory(directory)
+        finally:
+            pending.unlink(missing_ok=True)
+
+
+    def reap(api, root, pod, cutoff):
+        meta, status = pod['metadata'], pod['status']
+        if (status.get('phase') != 'Failed' or meta.get('deletionTimestamp')
+                or not SAFE_NAME.fullmatch(meta['name']) or not UID.fullmatch(meta['uid'])
+                or not meta.get('resourceVersion')):
+            return False
+        owners = [ref for ref in meta.get('ownerReferences', []) if ref.get('controller') is True]
+        if len(owners) != 1:
+            return False
+        owner = owners[0]
+        name, uid = owner.get('name', ''), owner.get('uid', '')
+        if not (owner.get('apiVersion') == 'argoproj.io/v1alpha1' and owner.get('kind') == 'Workflow'
+                and SAFE_NAME.fullmatch(name) and UID.fullmatch(uid)
+                and meta.get('labels', {}).get(WORKFLOW_LABEL) == name):
+            return False
+        containers = [container for key in STATUSES for container in status.get(key, [])]
+        declared = {container['name'] for key in ('initContainers', 'containers', 'ephemeralContainers')
+                    for container in pod['spec'].get(key, [])}
+        if (not declared or declared != {c['name'] for c in containers}
+                or not all(old(c.get('state', {}).get('terminated', {}).get('finishedAt'), cutoff)
+                           for c in containers)):
+            return False
+        wf = workflow(api, name)
+        if not eligible_workflow(wf, uid, cutoff):
+            return False
+
+        check_space(root)
+        save_logs(api, root, name, uid, meta, containers)
+        # A workflow can be retried or suspended while its logs are copied.
+        # Re-read it immediately before the preconditioned pod delete.
+        latest = workflow(api, name)
+        if not eligible_workflow(latest, uid, cutoff) or (
+            latest['metadata']['resourceVersion'] != wf['metadata']['resourceVersion']
+        ):
+            return False
+        body = json.dumps({'apiVersion': 'v1', 'kind': 'DeleteOptions', 'preconditions': {
+            'uid': meta['uid'], 'resourceVersion': meta['resourceVersion'],
+        }})
+        with api.request(f'{PODS}/{meta["name"]}', method='DELETE', body=body):
+            return True
+
+
+    def prune(api, root):
+        for name_dir in root.iterdir():
+            if not SAFE_NAME.fullmatch(name_dir.name) or name_dir.is_symlink() or not name_dir.is_dir():
+                continue
+            wf = workflow(api, name_dir.name)
+            for directory in name_dir.iterdir():
+                if not UID.fullmatch(directory.name) or directory.is_symlink() or not directory.is_dir():
+                    continue
+                if wf is None or wf['metadata']['uid'] != directory.name:
+                    # A 404 or a replacement UID is definitive; any other API failure raises.
+                    shutil.rmtree(directory)
+                else:
+                    (directory / '.pending').unlink(missing_ok=True)
+            if not any(name_dir.iterdir()):
+                name_dir.rmdir()
+
+
+    def sweep(api, root, now):
+        reaped = errors = 0
+        cutoff = now - timedelta(days=7)
+        with open_directory(root) as fd:
+            # Serialize access to this host directory, even for duplicate jobs.
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            prune(api, root)
+            for pod in failed_pods(api):
+                try:
+                    reaped += reap(api, root, pod, cutoff)
+                except (APIError, OSError, http.client.HTTPException, ValueError, KeyError) as error:
+                    errors += 1
+                    print(f'Could not complete cleanup for {pod["metadata"]["name"]}: {error}', file=sys.stderr)
+        print(f'Reaped {reaped} archived failed pod(s); {errors} error(s).')
+        return bool(errors)
+
+
+    if __name__ == '__main__':
+        os.umask(0o077)
+        sys.exit(sweep(Kubernetes(), ARCHIVES, datetime.now(timezone.utc)))
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: failed-pod-cleanup
+  namespace: argo
+  labels:
+    app.kubernetes.io/part-of: lab
+spec:
+  schedule: '41 */6 * * *'
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 300
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 2
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      template:
+        spec:
+          serviceAccountName: failed-pod-cleanup
+          restartPolicy: Never
+          containers:
+            - name: cleanup
+              image: docker.io/library/python:3.13-slim-trixie@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f
+              command: [python3, -I, -u, /opt/cleanup/cleanup.py]
+              resources:
+                requests: {cpu: 100m, memory: 64Mi}
+                limits: {cpu: 500m, memory: 256Mi}
+              securityContext:
+                # DirectoryOrCreate makes a root-owned directory on the lab node.
+                runAsUser: 0
+                runAsGroup: 0
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+                seccompProfile:
+                  type: RuntimeDefault
+              volumeMounts:
+                - {name: script, mountPath: /opt/cleanup, readOnly: true}
+                - {name: archives, mountPath: /archives}
+          volumes:
+            - name: script
+              configMap:
+                name: failed-pod-cleanup
+            - name: archives
+              hostPath:
+                path: /var/lib/snosi-lab/failed-pod-logs
+                type: DirectoryOrCreate
