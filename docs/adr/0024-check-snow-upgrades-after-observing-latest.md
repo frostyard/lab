@@ -1,6 +1,6 @@
 # 0024 — Check Snow upgrades after observing latest
 
-- **Status:** Proposed (alert rule superseded by [0025](0025-keep-snow-upgrade-failures-visible.md))
+- **Status:** Proposed (alert rule extended by [0025](0025-keep-snow-upgrade-failures-visible.md))
 - **Date:** 2026-12-26
 
 ## Context
