@@ -31,6 +31,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 DEFAULT_MAX_AGE_HOURS = 6.0
+# Longer than the observed 11-hour gaps between scheduled Pages runs.
+SNOW_UPGRADE_ALERT_WINDOW = timedelta(hours=24)
 
 
 def parse_time(value: object) -> datetime | None:
@@ -81,33 +83,32 @@ def check(path: Path, max_age: timedelta, now: datetime) -> tuple[bool, str]:
     )
 
 
-def alert_upgrades(path: Path) -> int:
-    """Report the newest conclusive lifecycle verdict, independent of schedule gaps."""
+def alert_upgrades(path: Path, now: datetime) -> int:
+    """Report a recent Snow upgrade failure, even if a later upgrade passed."""
     data = json.loads(path.read_text(encoding="utf-8"))
-    verdicts = []
+    cutoff = now - SNOW_UPGRADE_ALERT_WINDOW
+    failures = []
     for row in data.get("snowUpgrades", []):
-        if not isinstance(row, dict) or row.get("answer") not in ("PASS", "FAIL"):
+        if not isinstance(row, dict) or row.get("answer") != "FAIL":
             continue
         finished = parse_time(row.get("finished"))
         old, new, step, reason = (row.get(field) for field in ("fromDigest", "toDigest", "step", "reason"))
-        if (finished is None or old == new
+        if (finished is None or not cutoff <= finished <= now or old == new
                 or not all(isinstance(i, str) and re.fullmatch(r"sha256:[a-f0-9]{64}", i) for i in (old, new))):
             continue
-        failed = row["answer"] == "FAIL"
-        if failed:
-            if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", step):
-                continue
-            if reason != "the update did not finish" and (
-                not isinstance(reason, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", reason)
-            ):
-                continue
-        verdicts.append((finished, failed, old, new, step, reason))
-    if verdicts:
-        _, failed, old, new, step, reason = max(verdicts, key=lambda verdict: verdict[:2])
-        if failed:
-            print(f"Snow upgrade FAIL at {step}: {reason} ({old} → {new})", file=sys.stderr)
-            return 1
-    return 0
+        if not isinstance(step, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", step):
+            continue
+        if reason != "the update did not finish" and (
+            not isinstance(reason, str) or not re.fullmatch(r"[a-z0-9_:-]{1,64}", reason)
+        ):
+            continue
+        failures.append((finished, old, new, step, reason))
+    if not failures:
+        return 0
+    finished, old, new, step, reason = max(failures, key=lambda failure: failure[0])
+    print(f"Snow upgrade FAIL at {step}: {reason} ({old} → {new}; finished {finished.isoformat()})",
+          file=sys.stderr)
+    return 1
 
 
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
@@ -116,14 +117,15 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser.add_argument("--max-age-hours", type=float, default=DEFAULT_MAX_AGE_HOURS)
     parser.add_argument("--snow-upgrade-alerts", action="store_true")
     args = parser.parse_args(argv)
+    now = now or datetime.now(timezone.utc)
     if args.snow_upgrade_alerts:
-        return alert_upgrades(args.runs_json)
+        return alert_upgrades(args.runs_json, now)
     if args.max_age_hours <= 0:
         parser.error("--max-age-hours must be greater than 0")
     ok, message = check(
         args.runs_json,
         timedelta(hours=args.max_age_hours),
-        now or datetime.now(timezone.utc),
+        now,
     )
     print(message, file=sys.stdout if ok else sys.stderr)
     return 0 if ok else 1

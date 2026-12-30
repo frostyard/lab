@@ -44,6 +44,35 @@ test('empty snapshot builds a roster with zero runs but no recent table', () => 
   assert.doesNotMatch(html, /<[^>]+class="empty"/);
   assert.doesNotMatch(html, /No run data yet/);
   assert.doesNotMatch(html, /<section[^>]+class="card table-card"/);
+  assert.match(html, /No Snow upgrade results in this snapshot/);
+});
+
+test('Snow upgrade history shows all verdicts and calls out the last failure after a pass', () => {
+  const a = `sha256:${'a'.repeat(64)}`;
+  const b = `sha256:${'b'.repeat(64)}`;
+  const c = `sha256:${'c'.repeat(64)}`;
+  const failure = {
+    fromDigest: a, toDigest: b, finished: '2026-09-24T20:00:00Z', answer: 'FAIL',
+    step: 'rollback', reason: 'rollback_hold',
+  };
+  const html = buildSnapshot({ snowUpgrades: [
+    failure,
+    { fromDigest: b, toDigest: c, finished: '2026-09-24T23:00:00Z', answer: 'PASS' },
+    { fromDigest: a, toDigest: c, observed: '2026-09-24T22:00:00Z', answer: 'NO ANSWER', reason: 'waiting' },
+    { ...failure, finished: '2026-09-24T19:00:00Z' },
+  ] });
+  const section = html.match(/<section[^>]+aria-labelledby="snow-upgrades"[^>]*>[\s\S]*?<\/section>/)?.[0];
+  assert.ok(section, 'Snow upgrade section missing');
+  const summary = section.split(/<table\b/)[0];
+  assert.match(summary, /Last failure in this snapshot/);
+  assert.match(summary, /2026-09-24 20:00:00 UTC/);
+  assert.doesNotMatch(summary, /2026-09-24 19:00:00 UTC/);
+  const rows = section.match(/<tbody[^>]*>([\s\S]*?)<\/tbody>/)?.[1];
+  assert.ok(rows, 'Snow upgrade table missing');
+  assert.deepEqual([...rows.matchAll(/class="badge [^" ]+"[^>]*>([^<]+)<\/span>/g)].map(([, answer]) => answer),
+    ['PASS', 'NO ANSWER', 'FAIL', 'FAIL']);
+  assert.match(rows, /2026-09-24 22:00:00 UTC/); // observation when no run finished
+  assert.match(rows, new RegExp(`title="${a}"[^<]*</td><td[^>]*title="${b}"`));
 });
 
 test('historical QA uses the first retained actual outcome for each lane', () => {

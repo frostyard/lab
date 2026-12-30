@@ -309,7 +309,7 @@ def test_public_verdict_table_and_alert(tmp_path, step, count, raw, answer, reas
     assert collector.upgrade_reports(state, [w], now)[0]["answer"] == "NO ANSWER"
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": reports}))
-    assert alert.main([str(path), "--snow-upgrade-alerts"], now=now + timedelta(hours=30)) == int(answer == "FAIL")
+    assert alert.main([str(path), "--snow-upgrade-alerts"], now=now + timedelta(hours=12)) == int(answer == "FAIL")
 
 
 def test_cleanup_scopes_incus_to_exact_workflow_id(tmp_path, monkeypatch):
@@ -359,7 +359,7 @@ def test_deliberate_proof_failure_is_published_without_an_observation(tmp_path):
     assert (proof["answer"], proof["step"], proof["reason"]) == ("FAIL", "rollback", "rollback_updater")
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": [proof]}))
-    assert alert.alert_upgrades(path) == 1
+    assert alert.alert_upgrades(path, now) == 1
     # A label alone is not enough to treat a generic manual run as this proof.
     workflow["spec"]["entrypoint"] = "run"
     assert collector.upgrade_reports("", [workflow], now) == []
@@ -372,22 +372,6 @@ def test_pages_already_scheduled_read_only_freshness_job_is_the_alert():
     assert alert["if"] == "github.event_name == 'schedule'"
     assert freshness["permissions"] == {"contents": "read"}
     assert pages["jobs"]["deploy"]["needs"] == "build"
-
-
-def test_alert_stays_red_until_a_newer_conclusive_pass(tmp_path, capsys):
-    alert = module(ROOT / "scripts/check_runs_freshness.py")
-    old = {"fromDigest": digest("a"), "toDigest": digest("b"), "finished": poll("b", 1)[0],
-           "answer": "FAIL", "step": "rollback", "reason": "rollback_hold"}
-    unknown = dict(old, answer="NO ANSWER", finished=poll("c", 2)[0])
-    passed = dict(old, answer="PASS", finished=poll("d", 3)[0], step=None, reason=None)
-    path = tmp_path / "runs.json"
-    path.write_text(json.dumps({"snowUpgrades": [unknown, old]}))
-    delayed = alert.parse_time(old["finished"]) + timedelta(days=2)
-    assert alert.main([str(path), "--snow-upgrade-alerts"], now=delayed) == 1
-    assert "Snow upgrade FAIL at rollback: rollback_hold" in capsys.readouterr().err
-    path.write_text(json.dumps({"snowUpgrades": [old, passed, unknown]}))
-    assert alert.main([str(path), "--snow-upgrade-alerts"], now=delayed) == 0
-    assert capsys.readouterr().err == ""
 
 
 def test_preclaim_failure_is_published_and_does_not_poison_candidate(observer, state, monkeypatch):

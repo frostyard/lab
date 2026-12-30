@@ -76,7 +76,7 @@ jobs:
       # file, and the check fails.
       - run: scripts/fetch-runs-data.sh "$RUNNER_TEMP/runs.json"
       - run: python3 scripts/check_runs_freshness.py "$RUNNER_TEMP/runs.json" --max-age-hours 6
-      - name: Alert if the newest Snow upgrade verdict failed
+      - name: Alert on a Snow upgrade failure in the last 24 hours
         if: github.event_name == 'schedule'
         run: python3 scripts/check_runs_freshness.py "$RUNNER_TEMP/runs.json" --snow-upgrade-alerts
 
