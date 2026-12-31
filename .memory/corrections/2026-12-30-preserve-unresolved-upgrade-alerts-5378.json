@@ -1,0 +1,7 @@
+{
+  "date": "2026-12-30",
+  "scope": "snow-upgrade-lane",
+  "correction": "Add the recent-failure window to the newest-conclusive-verdict rule rather than replacing it. A failure still alerts after the window unless a strictly newer conclusive pass is published.",
+  "evidence": "Blocking review of 3e041a1e; tests/test_snow_latest_upgrade.py::test_alert_stays_red_until_a_newer_conclusive_pass",
+  "promoted_to": ""
+}

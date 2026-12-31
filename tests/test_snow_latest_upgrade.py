@@ -359,7 +359,7 @@ def test_deliberate_proof_failure_is_published_without_an_observation(tmp_path):
     assert (proof["answer"], proof["step"], proof["reason"]) == ("FAIL", "rollback", "rollback_updater")
     path = tmp_path / "runs.json"
     path.write_text(json.dumps({"snowUpgrades": [proof]}))
-    assert alert.alert_upgrades(path) == 1
+    assert alert.alert_upgrades(path, now) == 1
     # A label alone is not enough to treat a generic manual run as this proof.
     workflow["spec"]["entrypoint"] = "run"
     assert collector.upgrade_reports("", [workflow], now) == []

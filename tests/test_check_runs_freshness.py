@@ -10,7 +10,7 @@ import importlib.util
 import json
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -103,6 +103,42 @@ def test_cli_uses_the_real_clock(tmp_path):
     )
     assert result.returncode == 1
     assert "stale run data" in result.stderr
+
+
+def upgrade(answer, hours_ago):
+    return {
+        "answer": answer,
+        "finished": (NOW - timedelta(hours=hours_ago)).isoformat(),
+        "fromDigest": "sha256:" + "a" * 64,
+        "toDigest": "sha256:" + "b" * 64,
+        "step": "rollback",
+        "reason": "rollback_hold",
+    }
+
+
+def test_upgrade_alert_survives_a_newer_pass_and_expires(tmp_path, capsys):
+    path = write(tmp_path, {"snowUpgrades": [upgrade("FAIL", 12), upgrade("PASS", 2)]})
+    args = [str(path), "--snow-upgrade-alerts"]
+    assert freshness.main(args, now=NOW) == 1
+    assert "Snow upgrade FAIL at rollback: rollback_hold" in capsys.readouterr().err
+    assert freshness.main(args, now=NOW + timedelta(hours=12)) == 1  # exactly 24 h old
+    capsys.readouterr()
+    assert freshness.main(args, now=NOW + timedelta(hours=12, seconds=1)) == 0
+    assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("rows", [
+    [upgrade("PASS", 2)],
+    [upgrade("NO ANSWER", 2)],
+    [upgrade("FAIL", 25), upgrade("PASS", 2)],
+    [upgrade("FAIL", -1)],
+    [dict(upgrade("FAIL", 2), reason="unexpected\nlog line")],
+    None,
+], ids=["pass", "no-answer", "expired-then-pass", "future", "invalid-failure", "legacy-feed"])
+def test_upgrade_alert_stays_green_without_an_unresolved_or_recent_failure(tmp_path, capsys, rows):
+    data = {"snowUpgrades": rows} if rows is not None else {}
+    assert freshness.main([str(write(tmp_path, data)), "--snow-upgrade-alerts"], now=NOW) == 0
+    assert capsys.readouterr().err == ""
 
 
 def test_pages_runs_the_freshness_job_on_the_branch_data_without_blocking_deploy():

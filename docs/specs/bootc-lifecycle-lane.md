@@ -507,9 +507,12 @@ Manual lifecycle runs keep their existing `FAILED: guest_action_failed` result
 for updater or rollback hangs and updater errors, including network and registry errors.
 The lane does not answer a LUKS prompt: it tests unattended TPM unlock.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
-The scheduled Pages freshness job is red while the newest published conclusive
-verdict is `FAIL`, independent of schedule gaps. Manual or push Pages runs
-do not send this alert, and Pages deployment does not depend on freshness.
+The scheduled Pages freshness job alerts if the newest published conclusive
+verdict is `FAIL` or if any published `FAIL` finished within the last 24 hours
+([ADR-0026](../adr/0026-keep-snow-upgrade-failures-visible.md)). A newer `PASS`
+clears the alert only after the last failure is more than 24 hours old.
+`NO ANSWER` neither raises nor clears it. Manual or push Pages runs do not
+run this alert, and Pages deployment does not need freshness to pass.
 
 ### Maintainer-only deliberate failure after merge
 
@@ -530,9 +533,10 @@ test -s "${MANIFEST_FILE:?set MANIFEST_FILE}" &&
 ```
 
 The proof should reach the rollback challenge, report `FAIL` at `rollback`,
-remove the VM and make the scheduled freshness job red once published, while
-it is the newest conclusive verdict. A failure before that point does not
-prove the intended challenge. No live outcome is implied
+remove the VM and make the freshness job red once published. The alert stays
+red while the failure is the latest conclusive verdict and for at least
+24 hours from its finish if a later test passes. A failure before the rollback
+challenge does not prove the intended failure path. No live outcome is implied
 by the offline tests.
 
 ## References

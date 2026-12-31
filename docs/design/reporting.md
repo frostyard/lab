@@ -53,9 +53,14 @@ dashboard already calls poll evidence stale
 The job does not block the deploy: a red `freshness` check with a green
 deploy can mean the site is up with stale data or with a reported Snow upgrade
 failure. On scheduled runs the job also reads `snowUpgrades` from the same feed.
-It alerts while the newest published conclusive verdict is `FAIL`, even if
-GitHub runs the schedule late. A `NO ANSWER` neither raises nor clears the
-alert. See the [Snow lifecycle spec](../specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves).
+The alert stays red while the latest published conclusive verdict is `FAIL`,
+regardless of age. A newer `PASS` clears it only after the last failure is
+more than 24 hours old, measured from finish time. `NO ANSWER` neither raises
+nor clears the alert ([ADR-0026](../adr/0026-keep-snow-upgrade-failures-visible.md)).
+The page lists retained Snow upgrade results, newest first by finish time
+(falling back to start or observation time), with the old and new Snow image
+digests. It calls out the last retained `FAIL` even after the alert clears
+or newer tests pass. See the [Snow lifecycle spec](../specs/bootc-lifecycle-lane.md#scheduled-snow-upgrade-after-latest-moves).
 The run-age check reads published data, not lane health: each publish run records
 itself, so the data stays fresh while the publisher runs even if every poll
 stops; the dashboard's per-poll staleness rule covers the lanes.

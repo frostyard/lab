@@ -34,6 +34,14 @@ for (const run of runs) {
 
 const recent = runs.slice(0, 40);
 
+const upgradeTime = (row) => row.finished || row.started || row.observed;
+const upgradeBadges = { PASS: 'ok', FAIL: 'danger', 'NO ANSWER': 'unknown' };
+const upgrades = (Array.isArray(data.snowUpgrades) ? data.snowUpgrades : [])
+  .filter((row) => Object.hasOwn(upgradeBadges, row?.answer))
+  .sort((a, b) => (Date.parse(upgradeTime(b)) || 0) - (Date.parse(upgradeTime(a)) || 0));
+const lastFailure = upgrades.find((row) => row.answer === 'FAIL');
+const upgradeDetail = (row) => [row.step, row.reason].filter(Boolean).join(': ');
+
 const { passed: passing, failed: failing, unknown, stale } = productEvidenceCounts(lanes, generated);
 const retained = runs.length;
 ---
@@ -83,6 +91,40 @@ const retained = runs.length;
         </div>
       </div>
       <p class="legend">Image QA badges: passed = fresh Behave evidence; failed = confirmed failure (stale failures stay red but do not establish current image status); unknown = no verified QA result; stale = poll older than 6 hours at snapshot generation (old success is not green). Unknown and stale counts overlap for old unverified polls; stale also includes old failures. Workflow phase is separate; other workflow badges describe execution only, not image QA. No retained runs does not establish whether the collector or its credentials are healthy.</p>
+
+      <section class="card upgrade-card" aria-labelledby="snow-upgrades">
+        <div class="table-toolbar">
+          <h3 id="snow-upgrades">Snow upgrade tests</h3>
+          <span>{upgrades.length} retained</span>
+        </div>
+        {lastFailure && (
+          <p class="upgrade-summary">
+            <strong>Last failure in this snapshot:</strong> {when(upgradeTime(lastFailure))}{' · '}
+            <code>{shortDigest(lastFailure.fromDigest) || '—'}</code> → <code>{shortDigest(lastFailure.toDigest) || '—'}</code>
+            {' · '}{upgradeDetail(lastFailure)}
+          </p>
+        )}
+        {upgrades.length ? (
+          <div class="tablewrap">
+            <table>
+              <thead>
+                <tr><th>Time (finish, start or observation)</th><th>Old Snow</th><th>New Snow</th><th>Verdict</th><th>Detail</th></tr>
+              </thead>
+              <tbody>
+                {upgrades.map((row) => (
+                  <tr>
+                    <td class="nowrap mono dim">{when(upgradeTime(row))}</td>
+                    <td class="nowrap mono" title={row.fromDigest}>{shortDigest(row.fromDigest) || '—'}</td>
+                    <td class="nowrap mono" title={row.toDigest}>{shortDigest(row.toDigest) || '—'}</td>
+                    <td><span class={`badge ${upgradeBadges[row.answer]}`}>{row.answer}</span></td>
+                    <td class="result-cell">{upgradeDetail(row) || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <p class="upgrade-summary">No Snow upgrade results in this snapshot.</p>}
+      </section>
 
       {grouped.map((group, i) => (
         <section class="group">
@@ -322,8 +364,11 @@ const retained = runs.length;
   .checks .v.good { color: var(--state-ok); }
   .meta { color: var(--text-footer); font: 400 9.5px var(--font-mono); margin: .7rem 0 0; }
 
-  /* Recent runs table */
-  .table-card { overflow: hidden; padding: 0; }
+  /* Evidence tables */
+  .table-card, .upgrade-card { overflow: hidden; padding: 0; }
+  .upgrade-card { margin-bottom: 1.75rem; }
+  .upgrade-summary { font-size: 11.5px; line-height: 1.6; margin: 0; padding: 8px 14px; }
+  .upgrade-summary strong { color: var(--state-danger); }
   .table-toolbar {
     align-items: center;
     border-bottom: 1px solid var(--line);
