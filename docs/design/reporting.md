@@ -56,7 +56,7 @@ failure. On scheduled runs the job also reads `snowUpgrades` from the same feed.
 The alert stays red while the latest published conclusive verdict is `FAIL`,
 regardless of age. A newer `PASS` clears it only after the last failure is
 more than 24 hours old, measured from finish time. `NO ANSWER` neither raises
-nor clears the alert ([ADR-0025](../adr/0025-keep-snow-upgrade-failures-visible.md)).
+nor clears the alert ([ADR-0026](../adr/0026-keep-snow-upgrade-failures-visible.md)).
 The page lists retained Snow upgrade results, newest first by finish time
 (falling back to start or observation time), with the old and new Snow image
 digests. It calls out the last retained `FAIL` even after the alert clears

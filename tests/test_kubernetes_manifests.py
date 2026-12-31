@@ -29,6 +29,7 @@ KUBERNETES_VERSION = "1.36.0"
 EXPECTED_API_VERSIONS = {
     "Application": "argoproj.io/v1alpha1",
     "ConfigMap": "v1",
+    "CronJob": "batch/v1",
     "CronWorkflow": "argoproj.io/v1alpha1",
     "Namespace": "v1",
     "Role": "rbac.authorization.k8s.io/v1",
@@ -532,6 +533,11 @@ def test_rbac_rules_and_bindings_remain_least_privilege(manifests):
                 frozenset({"get", "list", "watch", "delete"}),
             ),
         },
+        "failed-pod-cleanup": {
+            (frozenset({"argoproj.io"}), frozenset({"workflows"}), frozenset({"get"})),
+            (frozenset({""}), frozenset({"pods"}), frozenset({"list", "delete"})),
+            (frozenset({""}), frozenset({"pods/log"}), frozenset({"get"})),
+        },
         # Argo v4 template offload: the controller only creates the ConfigMap;
         # the Workflow ownerReference lets garbage collection delete it.
         "argo-controller-template-offload": {
@@ -568,6 +574,8 @@ def test_rbac_rules_and_bindings_remain_least_privilege(manifests):
             # Only the controller gets ConfigMap create through this Role;
             # workflow pods never get it.
             expected = {("ServiceAccount", CONTROLLER_SERVICE_ACCOUNT, "argo")}
+        if name == "failed-pod-cleanup":
+            expected = {("ServiceAccount", "failed-pod-cleanup", "argo")}
         assert subjects == expected, name
 
 

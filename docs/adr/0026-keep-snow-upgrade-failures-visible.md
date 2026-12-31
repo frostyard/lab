@@ -1,4 +1,4 @@
-# 0025 — Keep Snow upgrade failures visible
+# 0026 — Keep Snow upgrade failures visible
 
 - **Status:** Proposed
 - **Date:** 2026-12-30

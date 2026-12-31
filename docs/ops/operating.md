@@ -49,6 +49,23 @@ The deny-by-default automated-contributor policy and its local validator:
 Public aggregate dashboards and pull request metrics:
 [`docs/metrics/`](../metrics/).
 
+## Inspect archived failure logs
+
+Start with `argo logs` while the pod exists. After the seven-day failed-pod
+window, the [cleanup job](../adr/0025-keep-failed-pod-logs-on-the-lab-host.md)
+may already have archived it. Read the Workflow UID with
+`kubectl -n argo get workflow <name> -o jsonpath='{.metadata.uid}'`. On the lab
+host, use authorized root access to inspect
+`/var/lib/snosi-lab/failed-pod-logs/<workflow-name>/<workflow-uid>/`. Each
+`<pod-uid>.zip` contains entries named `<pod-name>/<container-name>.log`, plus
+`.previous.log` entries for restarted containers when applicable. The ZIPs
+are not served by Argo or published to the dashboard.
+
+Check the `failed-pod-cleanup` Jobs in `argo` for API or storage errors. If
+logs cannot be read or saved, the job leaves the pod rather than deleting it.
+Existing Workflow expiry and orphan cleanup still apply. To pause the sweep,
+set the CronJob's `spec.suspend: true` in Git; this only stops future Jobs.
+
 ## The `qa-controlled` tag of a lifecycle run
 
 A [bootc lifecycle run](../specs/bootc-lifecycle-lane.md) stages N+1 from the

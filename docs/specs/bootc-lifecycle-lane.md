@@ -509,7 +509,7 @@ The lane does not answer a LUKS prompt: it tests unattended TPM unlock.
 Neither smoke nor the Argo workflow phase establishes upgrade success.
 The scheduled Pages freshness job alerts if the newest published conclusive
 verdict is `FAIL` or if any published `FAIL` finished within the last 24 hours
-([ADR-0025](../adr/0025-keep-snow-upgrade-failures-visible.md)). A newer `PASS`
+([ADR-0026](../adr/0026-keep-snow-upgrade-failures-visible.md)). A newer `PASS`
 clears the alert only after the last failure is more than 24 hours old.
 `NO ANSWER` neither raises nor clears it. Manual or push Pages runs do not
 run this alert, and Pages deployment does not need freshness to pass.
